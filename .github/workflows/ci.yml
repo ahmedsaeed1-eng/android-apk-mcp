@@ -6,12 +6,18 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      mcp_release_tag:
+        description: 'Existing release tag to register after verifying its PyPI files (optional)'
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   quality:
+    if: ${{ !inputs.mcp_release_tag }}
     name: Ruff and Black
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -31,6 +37,7 @@ jobs:
           for script in scripts/*.sh; do bash -n "$script"; done
 
   android:
+    if: ${{ !inputs.mcp_release_tag }}
     name: Android APK and DEX tests (Windows)
     runs-on: windows-2025
     timeout-minutes: 15
@@ -77,6 +84,7 @@ jobs:
           'The Windows job builds the Java APK fixtures and runs JADX on real DEX. The two Flutter AOT integration cases are skipped because this job does not provision Flutter or Jadart.' >> $env:GITHUB_STEP_SUMMARY
 
   integration:
+    if: ${{ !inputs.mcp_release_tag }}
     name: Java APK, Flutter AOT and MCP integration (Ubuntu)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -123,6 +131,7 @@ jobs:
           retention-days: 2
 
   macos:
+    if: ${{ !inputs.mcp_release_tag }}
     name: JADX, Jadart and MCP integration (macOS)
     needs: integration
     runs-on: macos-15
@@ -149,6 +158,7 @@ jobs:
         run: .venv/bin/python tests/run_integration.py
 
   package:
+    if: ${{ !inputs.mcp_release_tag }}
     name: Build and install distributions (Python 3.11)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -291,23 +301,62 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           skip-existing: true
-      - name: Verify public PyPI package digests and MCP ownership marker
+
+  verify-pypi:
+    name: Verify the public PyPI release
+    needs: publish-pypi
+    if: >-
+      ${{ !cancelled() && (needs.publish-pypi.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' &&
+      github.ref_name == github.event.repository.default_branch && inputs.mcp_release_tag != '')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      release_tag: ${{ steps.verify.outputs.release_tag }}
+    steps:
+      - name: Compare PyPI distributions with the public GitHub release
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.mcp_release_tag || github.ref_name }}
         run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Use a stable release tag such as v0.3.0.' >&2
+            exit 1
+          fi
+          state="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease --jq 'if .isDraft or .isPrerelease then "unpublished" else "published" end')"
+          if [[ "$state" != "published" ]]; then
+            echo 'The GitHub release must be published and stable.' >&2
+            exit 1
+          fi
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt
           python - <<'PY'
-          import hashlib
           import json
           import os
+          import re
           import time
           from pathlib import Path
           from urllib.error import URLError
           from urllib.request import urlopen
 
-          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          version = os.environ["RELEASE_TAG"].removeprefix("v")
+          expected = {}
+          for line in Path("SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
+              digest, name = line.split(maxsplit=1)
+              name = name.removeprefix("*").removeprefix("./")
+              if name in expected or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                  raise SystemExit("Invalid release checksum manifest")
+              expected[name] = digest
+          if (
+              len(expected) != 2
+              or f"android_apk_mcp-{version}.tar.gz" not in expected
+              or sum(name.startswith(f"android_apk_mcp-{version}-") and name.endswith(".whl")
+                     for name in expected) != 1
+          ):
+              raise SystemExit("Expected one wheel and one source distribution for the release")
+
           url = f"https://pypi.org/pypi/android-apk-mcp/{version}/json"
-          expected = {
-              file.name: hashlib.sha256(file.read_bytes()).hexdigest()
-              for file in Path("dist").iterdir()
-          }
           for attempt in range(8):
               try:
                   with urlopen(url, timeout=15) as response:
@@ -326,12 +375,15 @@ jobs:
           else:
               raise SystemExit("Public PyPI files do not match the tested GitHub release")
           PY
+          printf 'release_tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
   publish-mcp:
     name: Publish to the official MCP Registry
-    needs: publish-pypi
+    needs: verify-pypi
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    env:
+      RELEASE_TAG: ${{ needs.verify-pypi.outputs.release_tag }}
     permissions:
       contents: read
       id-token: write
@@ -339,6 +391,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          ref: refs/tags/${{ needs.verify-pypi.outputs.release_tag }}
       - name: Install and verify the official MCP publisher
         run: |
           publisher="$RUNNER_TEMP/mcp-publisher.tar.gz"
@@ -353,7 +406,7 @@ jobs:
       - name: Validate and publish the MCP server
         run: |
           mcp-publisher validate server.json
-          registry="https://registry.modelcontextprotocol.io/v0.1/servers/io.github.ahmedsaeed1-eng%2Fandroid-apk-mcp/versions/${GITHUB_REF_NAME#v}"
+          registry="https://registry.modelcontextprotocol.io/v0.1/servers/io.github.ahmedsaeed1-eng%2Fandroid-apk-mcp/versions/${RELEASE_TAG#v}"
           response="$RUNNER_TEMP/mcp-server-response.json"
           status="$(curl --silent --show-error --output "$response" --write-out '%{http_code}' "$registry")"
           case "$status" in
