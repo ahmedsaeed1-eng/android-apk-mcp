@@ -8,6 +8,7 @@
 - Inventory compiled `resources.arsc` definitions by resource ID, qualified name, and configuration.
 - Link DEX methods to register IR and normal control-flow graphs. Report bodyless methods, incomplete recovery, and analysis limits.
 - Use the schema 2 project directory `<library>/projects-v2/<release-id>/` and verify the archived APKs and output hashes before reuse.
+- Retry temporary Windows sharing violations when publishing project directories.
 - Record the remaining coverage limits. Java and Smali reconciliation and exception control flow are outside the unified inventory.
 
 ### Publishing

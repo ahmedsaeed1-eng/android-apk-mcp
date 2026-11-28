@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
@@ -130,6 +131,28 @@ class ProjectDecompileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum does not match"):
             decompile_release(self.library, release_id)
         self.assertEqual(manifest.read_bytes(), before)
+
+    def test_project_publication_retries_a_transient_windows_sharing_error(self):
+        release_id = self.add_release()
+        target = self.library.root / "projects-v2" / release_id
+        original_rename = Path.rename
+        attempts = []
+
+        def rename(source, destination):
+            if destination == target:
+                attempts.append(destination)
+                if len(attempts) == 1:
+                    raise PermissionError("File is temporarily locked.")
+            return original_rename(source, destination)
+
+        with (
+            patch("android_apk_mcp.resource_analysis.os", SimpleNamespace(name="nt")),
+            patch.object(Path, "rename", rename),
+        ):
+            report = decompile_release(self.library, release_id)
+        self.assertEqual(len(attempts), 2)
+        self.assertFalse(report["cache_hit"])
+        self.assertTrue((target / "integrity.json").is_file())
 
     def test_schema_two_uses_a_separate_default_directory(self):
         release_id = self.add_release()

@@ -19,6 +19,7 @@ from .apk_library import BUFFER, MAX_APK, MAX_ENTRIES, RELEASE_ID, ApkLibrary, _
 from .dex_reader import MAX_DEX_BYTES
 from .native_analysis import MAX_ARTIFACT_BYTES, ElfError, _read_elf
 from .release_analysis import DEX, NATIVE
+from .resource_analysis import _publish_directory
 
 SCHEMA = "android-apk-mcp/project-2"
 DEFAULT_PROJECTS = "projects-v2"
@@ -730,7 +731,7 @@ def decompile_release(library: ApkLibrary, release_id: str, *, out: Path | None 
         _deadline(at)
         if not os.path.lexists(target):
             try:
-                staged.rename(target)
+                _publish_directory(staged, target)
             except OSError:
                 if not os.path.lexists(target):
                     raise
