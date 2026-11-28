@@ -380,6 +380,7 @@ jobs:
   publish-mcp:
     name: Publish to the official MCP Registry
     needs: verify-pypi
+    if: ${{ !cancelled() && needs.verify-pypi.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:
