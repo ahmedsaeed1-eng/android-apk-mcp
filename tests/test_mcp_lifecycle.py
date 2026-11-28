@@ -69,6 +69,8 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 ]
             }
             (inbox / "benchmark.json").write_text(json.dumps(benchmark), encoding="utf-8")
+            synthetic_value = "FixtureExampleValue76"
+            (inbox / "example.py").write_text(f'api_key = "{synthetic_value}"\n', encoding="utf-8")
 
             async with asyncio.timeout(35):
                 async with connect(library) as session:
@@ -92,6 +94,11 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         session, "summarize_android_benchmark", filename="benchmark.json"
                     )
                     self.assertEqual(measured["benchmarks"][0]["metrics"][0]["median"], 10)
+                    source = await self.call(
+                        session, "review_source_credentials", filename="example.py"
+                    )
+                    self.assertEqual(source["candidate_count"], 1)
+                    self.assertNotIn(synthetic_value, json.dumps(source))
                     self.assertEqual(
                         await self.call(session, "list_inbox", limit=1, offset=1),
                         {

@@ -19,6 +19,30 @@ LAUNCHER_CATEGORIES = {
     "android.intent.category.LAUNCHER",
     "android.intent.category.LEANBACK_LAUNCHER",
 }
+APPLICATION_BOOLEAN_FIELDS = {
+    "debuggable": "debuggable",
+    "allow_backup": "allowBackup",
+    "uses_cleartext_traffic": "usesCleartextTraffic",
+    "enabled": "enabled",
+}
+APPLICATION_TEXT_FIELDS = {
+    "network_security_config": "networkSecurityConfig",
+    "permission": "permission",
+    "full_backup_content": "fullBackupContent",
+    "data_extraction_rules": "dataExtractionRules",
+}
+COMPONENT_BOOLEAN_FIELDS = {"exported": "exported", "enabled": "enabled"}
+COMPONENT_TEXT_FIELDS = {"permission": "permission"}
+PROVIDER_TEXT_FIELDS = {
+    **COMPONENT_TEXT_FIELDS,
+    "read_permission": "readPermission",
+    "write_permission": "writePermission",
+}
+PROVIDER_BOOLEAN_FIELDS = {
+    **COMPONENT_BOOLEAN_FIELDS,
+    "grant_uri_permissions": "grantUriPermissions",
+}
+ALIAS_TEXT_FIELDS = {**COMPONENT_TEXT_FIELDS, "target_activity": "targetActivity"}
 
 # The chunk and value layouts follow AOSP androidfw's ResourceTypes.h.
 # https://android.googlesource.com/platform/frameworks/base/+/master/libs/androidfw/include/androidfw/ResourceTypes.h
@@ -69,6 +93,28 @@ def _declared_boolean(value: str | None) -> bool | None:
     return None
 
 
+def _security_metadata(
+    attrs: dict[str, str | None], boolean_fields: dict[str, str], text_fields: dict[str, str]
+) -> dict:
+    return {
+        **{name: _declared_boolean(_android(attrs, xml)) for name, xml in boolean_fields.items()},
+        **{name: _text(_android(attrs, xml)) for name, xml in text_fields.items()},
+        "declared_attributes": sorted(
+            name
+            for name, xml in (boolean_fields | text_fields).items()
+            if _expanded(ANDROID_NS, xml) in attrs
+        ),
+    }
+
+
+def _qualified_class_name(name: str, package: str) -> str:
+    if name.startswith("."):
+        return package + name
+    if "." not in name:
+        return f"{package}.{name}"
+    return name
+
+
 class _Collector:
     def __init__(self, form: str):
         self.summary = {
@@ -79,6 +125,7 @@ class _Collector:
             "version_code": None,
             "min_sdk": None,
             "target_sdk": None,
+            "application": None,
             "permissions": [],
             "components": [],
             "launchers": [],
@@ -104,16 +151,19 @@ class _Collector:
             permission = _text(_android(attrs, "name"))
             if permission:
                 self.summary["permissions"].append(permission)
+        elif depth == 1 and name == "application" and self.summary["application"] is None:
+            self.summary["application"] = _security_metadata(
+                attrs, APPLICATION_BOOLEAN_FIELDS, APPLICATION_TEXT_FIELDS
+            )
         elif self.path == ["manifest", "application"] and name in COMPONENT_TYPES:
             self._component(name, attrs)
-        elif (
-            depth == 3
-            and self.component is not None
-            and self.component["type"] in {"activity", "activity-alias"}
-            and name == "intent-filter"
-        ):
-            self.filter_actions.clear()
-            self.filter_categories.clear()
+        elif depth == 3 and self.component is not None:
+            if name == "intent-filter":
+                self.component["intent_filter_count"] += 1
+                self.filter_actions.clear()
+                self.filter_categories.clear()
+            elif name == "path-permission" and self.component["type"] == "provider":
+                self.component["path_permission_count"] += 1
         elif depth == 4 and self.component is not None and self.path[-1] == "intent-filter":
             intent_name = _text(_android(attrs, "name"))
             if intent_name and name == "action":
@@ -142,16 +192,26 @@ class _Collector:
         if name is None:
             return
         package = self.summary["package"]
-        if name.startswith("."):
-            name = package + name
-        elif "." not in name:
-            name = f"{package}.{name}"
+        boolean_fields = COMPONENT_BOOLEAN_FIELDS
+        text_fields = COMPONENT_TEXT_FIELDS
+        if kind == "provider":
+            boolean_fields = PROVIDER_BOOLEAN_FIELDS
+            text_fields = PROVIDER_TEXT_FIELDS
+        elif kind == "activity-alias":
+            text_fields = ALIAS_TEXT_FIELDS
         self.component = {
             "type": kind,
-            "name": name,
-            "exported": _declared_boolean(_android(attrs, "exported")),
+            "name": _qualified_class_name(name, package),
+            **_security_metadata(attrs, boolean_fields, text_fields),
+            "intent_filter_count": 0,
             "launcher": False,
         }
+        if kind == "provider":
+            self.component["path_permission_count"] = 0
+        elif kind == "activity-alias":
+            target = self.component["target_activity"]
+            if target is not None and not target.startswith(("@", "?")):
+                self.component["target_activity"] = _qualified_class_name(target, package)
         self.summary["components"].append(self.component)
 
     def end(self, name: str) -> None:
@@ -301,8 +361,10 @@ def _binary_attributes(
             attrs[name] = str(value)
         elif kind == 0x12:
             attrs[name] = "true" if value else "false"
-        elif kind == 0x01:
+        elif kind in {0x01, 0x07}:
             attrs[name] = f"@0x{value:08x}"
+        elif kind in {0x02, 0x08}:
+            attrs[name] = f"?0x{value:08x}"
         else:
             attrs[name] = None
     return attrs
@@ -343,8 +405,9 @@ def _inspect_binary_xml(data: bytes) -> dict:
 def inspect_manifest(payload: bytes) -> dict:
     """Return package, release, SDK and component declarations for one manifest.
 
-    Exported reports the explicit manifest attribute and is None if unspecified
-    or resource-backed. The function does not infer Android runtime defaults.
+    Boolean values record explicit literals. The declared_attributes lists
+    distinguish omitted values from declarations whose literals are unresolved.
+    The function does not infer Android runtime defaults.
     Malformed or unsupported documents raise ValueError.
     """
     if not payload or len(payload) > MAX_MANIFEST_BYTES:

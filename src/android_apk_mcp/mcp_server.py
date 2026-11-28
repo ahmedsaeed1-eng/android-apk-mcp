@@ -8,6 +8,7 @@ from .adb_import import list_devices
 from .apk_library import ApkLibrary
 from .release_analysis import ReleaseAnalysis, analysis_engines
 from .runtime_benchmark import summarize_benchmark
+from .source_review import scan_source
 
 
 def create_server(root: Path) -> FastMCP:
@@ -93,7 +94,7 @@ def create_server(root: Path) -> FastMCP:
 
     @server.tool(annotations=read)
     def check_analysis_engines() -> dict[str, Any]:
-        """Check availability of the local JADX and Jadart engines."""
+        """Check availability of JADX, Jadart, and the optional Apktool engine."""
         return analysis_engines()
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True))
@@ -102,9 +103,9 @@ def create_server(root: Path) -> FastMCP:
         return {"devices": list_devices()}
 
     @server.tool(annotations=write)
-    def start_analysis(release_id: str) -> dict[str, Any]:
+    def start_analysis(release_id: str, include_smali: bool = False) -> dict[str, Any]:
         """Start local static analysis of an archived release. Poll get_analysis with the returned ID."""
-        return analyses.start(release_id=release_id, background=True)
+        return analyses.start(release_id=release_id, include_smali=include_smali, background=True)
 
     @server.tool(
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
@@ -130,6 +131,18 @@ def create_server(root: Path) -> FastMCP:
         if path.suffix.lower() != ".json":
             raise ValueError("Select an AndroidX Benchmark .json file from the inbox.")
         return summarize_benchmark(path)
+
+    @server.tool(annotations=read)
+    def review_android_manifest(
+        release_id: str, limit: int = 50, offset: int = 0
+    ) -> dict[str, Any]:
+        """Review Android settings and component declarations in a verified archived APK set."""
+        return analyses.review_manifest(release_id, limit, offset)
+
+    @server.tool(annotations=read)
+    def review_source_credentials(filename: str) -> dict[str, Any]:
+        """Return redacted candidate types and locations for one UTF-8 source file in the inbox."""
+        return scan_source(library.inbox_path(filename))
 
     @server.tool(annotations=read)
     def list_analyses(limit: int = 20, offset: int = 0) -> dict[str, Any]:

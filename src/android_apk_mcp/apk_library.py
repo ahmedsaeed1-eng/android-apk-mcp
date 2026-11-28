@@ -394,11 +394,12 @@ class ApkLibrary:
             added.append({"split": key[0] or None, **new_components[key]})
         for key in sorted(left - right):
             removed.append({"split": key[0] or None, **old_components[key]})
-        changed = [
-            {"split": key[0] or None, "before": old_components[key], "after": new_components[key]}
-            for key in sorted(left & right)
-            if old_components[key] != new_components[key]
-        ]
+        changed = []
+        for key in sorted(left & right):
+            previous, current = old_components[key], new_components[key]
+            # Earlier archives only contain fields captured by their parser version.
+            if any(previous[field] != current[field] for field in previous.keys() & current.keys()):
+                changed.append({"split": key[0] or None, "before": previous, "after": current})
         counts = Counter()
         files = []
         for split in sorted(old_parts.keys() | new_parts.keys()):

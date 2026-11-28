@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from typing import BinaryIO
 
 from ._paths import checkout_root
 
@@ -22,6 +23,8 @@ TOTAL_TIMEOUT_SECONDS = 600
 DEX_TIMEOUT_SECONDS = 240
 FALLBACK_TIMEOUT_SECONDS = 90
 VERSION_TIMEOUT_SECONDS = 15
+MAX_CLASS_NAME_SAMPLE = 256
+MAX_DESCRIPTOR_BYTES = 512
 
 
 def _engine_paths() -> tuple[Path, Path]:
@@ -117,19 +120,88 @@ def dex_engine_status() -> dict:
     return {"engine": "jadx", "status": "available", "version": version}
 
 
+def _class_name_summary(stream: BinaryIO, header: bytes, order: str) -> dict:
+    summary = {"classes_sampled": 0, "short_class_names": 0}
+    file_size, header_size = struct.unpack_from(order + "2I", header, 32)
+    strings, string_offset, types, type_offset = struct.unpack_from(order + "4I", header, 56)
+    classes, class_offset, data_size, data_offset = struct.unpack_from(order + "4I", header, 96)
+    tables = ((strings, string_offset, 4), (types, type_offset, 4), (classes, class_offset, 32))
+    if (
+        header_size != len(header)
+        or file_size > stream.seek(0, os.SEEK_END)
+        or not header_size <= data_offset < data_offset + data_size <= file_size
+        or any(
+            not count
+            or offset % 4
+            or not header_size <= offset < offset + count * width <= file_size
+            for count, offset, width in tables
+        )
+    ):
+        return summary
+
+    word = struct.Struct(order + "I")
+    seen_types = set()
+    samples = min(classes, MAX_CLASS_NAME_SAMPLE)
+    for item in range(samples):
+        # Spread the sample across the class table instead of taking only its first package.
+        stream.seek(class_offset + 32 * (item * classes // samples))
+        type_index = word.unpack(stream.read(word.size))[0]
+        if type_index >= types or type_index in seen_types:
+            continue
+        seen_types.add(type_index)
+        stream.seek(type_offset + word.size * type_index)
+        string_index = word.unpack(stream.read(word.size))[0]
+        if string_index >= strings:
+            continue
+        stream.seek(string_offset + word.size * string_index)
+        descriptor_offset = word.unpack(stream.read(word.size))[0]
+        if not data_offset <= descriptor_offset < data_offset + data_size:
+            continue
+        stream.seek(descriptor_offset)
+        data = stream.read(
+            min(MAX_DESCRIPTOR_BYTES + 6, data_offset + data_size - descriptor_offset)
+        )
+        # Skip the ULEB128 string length before the NUL-terminated modified UTF-8 bytes.
+        prefix = next((index + 1 for index, byte in enumerate(data[:5]) if byte < 128), None)
+        if prefix is None:
+            continue
+        descriptor, terminator, _ = data[prefix:].partition(b"\x00")
+        if not terminator or not descriptor.startswith(b"L") or not descriptor.endswith(b";"):
+            continue
+        name = descriptor[1:-1].rsplit(b"/", 1)[-1]
+        if not name:
+            continue
+        summary["classes_sampled"] += 1
+        if name != b"R" and re.fullmatch(rb"[A-Za-z]{1,2}", name):
+            summary["short_class_names"] += 1
+    if (
+        summary["classes_sampled"] >= 20
+        and summary["short_class_names"] * 10 >= summary["classes_sampled"] * 7
+    ):
+        summary["evidence_hint"] = "likely_short_names"
+    return summary
+
+
 def _dex_header(source: Path) -> dict:
     with source.open("rb") as stream:
         header = stream.read(112)
-    if len(header) != 112 or re.fullmatch(rb"dex\n[0-9]{3}\x00", header[:8]) is None:
-        raise ValueError("Expected a standard Android DEX header.")
-    version = header[4:7].decode("ascii")
-    endian = header[40:44]
-    if endian not in (b"\x78\x56\x34\x12", b"\x12\x34\x56\x78"):
-        raise ValueError("DEX endianness marker is invalid.")
-    # Version 041 can contain multiple logical files. Its first header alone
-    # does not describe all classes in the physical input.
-    classes = struct.unpack_from("<I" if endian[0] == 0x78 else ">I", header, 96)[0]
-    return {"dex_version": version, "declared_classes": None if version >= "041" else classes}
+        if len(header) != 112 or re.fullmatch(rb"dex\n[0-9]{3}\x00", header[:8]) is None:
+            raise ValueError("Expected a standard Android DEX header.")
+        version = header[4:7].decode("ascii")
+        endian = header[40:44]
+        if endian not in (b"\x78\x56\x34\x12", b"\x12\x34\x56\x78"):
+            raise ValueError("DEX endianness marker is invalid.")
+        # Version 041 can contain multiple logical files. Its first header alone
+        # does not describe all classes in the physical input.
+        if version >= "041":
+            return {"dex_version": version, "declared_classes": None}
+        order = "<" if endian[0] == 0x78 else ">"
+        classes = struct.unpack_from(order + "I", header, 96)[0]
+        try:
+            summary = _class_name_summary(stream, header, order)
+        except struct.error:
+            summary = {"classes_sampled": 0, "short_class_names": 0}
+        return {"dex_version": version, "declared_classes": classes, "class_name_summary": summary}
 
 
 def _inspect_output(

@@ -13,6 +13,7 @@ from .adb_import import export_installed_apks, list_devices
 from .apk_library import ApkLibrary
 from .release_analysis import ReleaseAnalysis, analysis_engines
 from .runtime_benchmark import summarize_benchmark
+from .source_review import scan_source
 
 
 def default_library() -> Path:
@@ -61,8 +62,14 @@ def run(argv: list[str] | None = None) -> None:
     scan_device.add_argument("--serial")
     scan_apks = commands.add_parser("analyze-apks", help="Archive and analyze local APK files")
     scan_apks.add_argument("apk", nargs="+", type=Path)
+    scan_apks.add_argument("--smali", action="store_true", help="Also decode DEX to Smali")
     scan = commands.add_parser("analyze", help="Analyze an archived release")
     scan.add_argument("release_id")
+    scan.add_argument("--smali", action="store_true", help="Also decode DEX to Smali")
+    review = commands.add_parser("review-manifest", help="Review declared Android settings")
+    review.add_argument("release_id")
+    review.add_argument("--limit", type=int, default=50)
+    review.add_argument("--offset", type=int, default=0)
     report = commands.add_parser("analysis-report", help="Read the latest state of an analysis")
     report.add_argument("analysis_id")
     inputs = commands.add_parser("analysis-inputs", help="List APK analysis inputs and outcomes")
@@ -71,10 +78,12 @@ def run(argv: list[str] | None = None) -> None:
     inputs.add_argument("--offset", type=int, default=0)
     benchmark = commands.add_parser("runtime-report", help="Summarize AndroidX Benchmark JSON")
     benchmark.add_argument("file", type=Path)
+    source = commands.add_parser("review-source", help="Locate redacted credential candidates")
+    source.add_argument("file", type=Path)
     reports = commands.add_parser("analyses", help="List analysis jobs")
     reports.add_argument("--limit", type=int, default=20)
     reports.add_argument("--offset", type=int, default=0)
-    commands.add_parser("engines", help="Check the local DEX and Flutter AOT engines")
+    commands.add_parser("engines", help="Check availability of the local analysis engines")
     load = commands.add_parser("import", help="Archive one base APK and its optional splits")
     load.add_argument("apk", nargs="+", type=Path)
     listing = commands.add_parser("list", help="List releases")
@@ -106,6 +115,8 @@ def run(argv: list[str] | None = None) -> None:
             result = analysis_engines()
         elif args.command == "runtime-report":
             result = summarize_benchmark(args.file.expanduser())
+        elif args.command == "review-source":
+            result = scan_source(args.file.expanduser())
         else:
             store = ApkLibrary(args.library)
             if args.command in {
@@ -114,15 +125,20 @@ def run(argv: list[str] | None = None) -> None:
                 "analyze-apks",
                 "analysis-report",
                 "analysis-inputs",
+                "review-manifest",
                 "analyses",
             }:
                 analyses = ReleaseAnalysis(store)
                 if args.command == "analyze-device":
                     result = analyses.start(package=args.package, serial=args.serial)
                 elif args.command == "analyze-apks":
-                    result = analyses.start(release_id=store.import_release(args.apk)["id"])
+                    result = analyses.start(
+                        release_id=store.import_release(args.apk)["id"], include_smali=args.smali
+                    )
                 elif args.command == "analyze":
-                    result = analyses.start(release_id=args.release_id)
+                    result = analyses.start(release_id=args.release_id, include_smali=args.smali)
+                elif args.command == "review-manifest":
+                    result = analyses.review_manifest(args.release_id, args.limit, args.offset)
                 elif args.command == "analyses":
                     result = analyses.list(args.limit, args.offset)
                 elif args.command == "analysis-inputs":

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add an optional pinned Apktool pass for per-split Smali output.
+- Review debugging, backup, cleartext policy and component exposure from archived manifests.
+- Locate likely hard-coded credentials in a named local source file and return only candidate types and source positions.
+- Report class-name shortening signals from a bounded DEX sample.
+
 ## 0.2.0
 
 ### APK import and analysis

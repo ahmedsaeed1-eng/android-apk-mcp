@@ -18,6 +18,7 @@
 [![DEX via JADX](https://img.shields.io/badge/DEX-JADX-286B96?style=flat-square)](#optional-analysis-engines)
 [![Flutter AOT via Jadart](https://img.shields.io/badge/Flutter%20AOT-Jadart-096A9E?style=flat-square&logo=flutter&logoColor=white)](#optional-analysis-engines)
 [![Android resources](https://img.shields.io/badge/Resources-compiled%20XML-276C82?style=flat-square)](#analysis-output)
+[![Smali via Apktool](https://img.shields.io/badge/DEX-Smali%20via%20Apktool-286B96?style=flat-square)](#optional-smali-pass)
 [![Native ELF](https://img.shields.io/badge/Native-ELF%20inventory-5C5484?style=flat-square)](#analysis-output)
 [![JSON reports](https://img.shields.io/badge/Reports-JSON-546581?style=flat-square)](#analysis-output)
 [![Ruff](https://img.shields.io/badge/Lint-Ruff-62479A?style=flat-square&logo=ruff&logoColor=white)](.github/workflows/ci.yml)
@@ -101,11 +102,37 @@ The analysis directory contains `report.json`, an inventory, and artifacts tied 
 | Input | Output |
 | --- | --- |
 | DEX | Reconstructed Java and separate low-level fallback files from JADX |
+| DEX, optional | Smali output from the pinned Apktool release |
 | Flutter AOT | Approximate Dart or verified class structure from Jadart |
 | Compiled Android resources | Decoded manifests, resource tables and resource files by split |
 | Native libraries | ELF architecture, load segments, sections and shared-library dependencies |
 
 Inspect each stage status to see which inputs were recovered and which hit format, tool, or resource limits. Static reconstruction cannot recover the original source exactly. Native reports describe ELF structure and dependencies.
+
+Per-DEX reports can include a short-class-name signal from a bounded sample. Short names are a heuristic and do not identify the tool that produced them.
+
+### Optional Smali pass
+
+The Smali pass and review commands below are available in the development checkout.
+
+Download the [official Apktool 3.0.3 JAR](https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3), set `MCP_APKTOOL_JAR` to its absolute path, and run:
+
+```sh
+android-apk-mcp analyze-apks --smali base.apk feature.apk
+# Or analyze an existing release:
+android-apk-mcp analyze RELEASE_ID --smali
+```
+
+The JAR must match the release SHA-256. Apktool receives staged DEX entries and publishes Smali by split. In Codex or Claude Desktop, set `MCP_APKTOOL_JAR` in the server's environment and pass `include_smali: true` to `start_analysis`.
+
+### Review a release you maintain
+
+```sh
+android-apk-mcp review-manifest RELEASE_ID
+android-apk-mcp review-source path/to/config.py
+```
+
+The manifest review reports the declared or default setting, its origin, and components that warrant review. A reference to Network Security Config identifies where to look for per-domain rules. Component findings describe declarations. Credential findings examine one source file at a time and return candidate types and line and column numbers with values redacted.
 
 ### Runtime measurements
 
@@ -156,6 +183,8 @@ Add the entry under `mcpServers` in the Claude Desktop configuration. An absolut
 | `check_analysis_engines`, `list_android_devices` | Check local engine and device availability |
 | `start_analysis`, `start_device_analysis`, `get_analysis`, `list_analyses` | Start and track analysis jobs |
 | `list_analysis_inputs` | Page through input provenance and stage results |
+| `review_android_manifest` | Review archived application flags and component declarations |
+| `review_source_credentials` | Locate redacted credential candidates in one source file placed in the inbox |
 | `summarize_android_benchmark` | Read metrics from an AndroidX Benchmark JSON export |
 | `record_behavior`, `implementation_brief` | Save developer observations and summarize a release |
 

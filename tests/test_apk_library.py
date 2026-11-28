@@ -1,4 +1,5 @@
 import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,12 +9,12 @@ from zipfile import ZipFile
 from android_apk_mcp.apk_library import ApkLibrary
 
 
-def write_fixture(path: Path, package="org.example.fixture", version=7, split=None):
+def write_fixture(path: Path, package="org.example.fixture", version=7, split=None, components=""):
     split_attribute = f' split="{split}"' if split else ""
     manifest = (
         '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
         f'package="{package}" android:versionCode="{version}"{split_attribute}>'
-        '<application android:label="Library test fixture" />'
+        f'<application android:label="Library test fixture">{components}</application>'
         "</manifest>"
     )
     with ZipFile(path, "w") as apk:
@@ -87,3 +88,36 @@ class ApkLibraryTests(unittest.TestCase):
         self.assertEqual(self.library.implementation_brief(release_id)["observation_count"], 1)
         export = self.library.export_release(release_id)
         self.assertEqual((Path(export["directory"]) / "base.apk").read_bytes(), base.read_bytes())
+
+    def test_component_comparison_tracks_changes_and_ignores_legacy_metadata_gaps(self):
+        def import_version(version: int, permission: str, exported: str) -> str:
+            component = (
+                f'<receiver android:name=".Sample" android:permission="{permission}" '
+                f'android:exported="{exported}"/>'
+            )
+            source = self.fixture(f"v{version}.apk", version=version, components=component)
+            return self.library.import_release([source])["id"]
+
+        legacy = import_version(1, "owner.FIRST", "false")
+        current = import_version(2, "owner.FIRST", "false")
+        permission_changed = import_version(3, "owner.SECOND", "false")
+        exported_changed = import_version(4, "owner.SECOND", "true")
+        payload = self.library._load(legacy)
+        manifest = payload["parts"][""]["manifest"]
+        manifest.pop("application")
+        manifest["components"] = [
+            {name: component[name] for name in ("type", "name", "exported", "launcher")}
+            for component in manifest["components"]
+        ]
+        with self.library.connection() as connection:
+            connection.execute(
+                "UPDATE releases SET payload=? WHERE id=?", (json.dumps(payload), legacy)
+            )
+
+        self.assertEqual(self.library.compare(legacy, current)["components_changed"], [])
+        (permission,) = self.library.compare(current, permission_changed)["components_changed"]
+        self.assertEqual(permission["before"]["permission"], "owner.FIRST")
+        self.assertEqual(permission["after"]["permission"], "owner.SECOND")
+        (visibility,) = self.library.compare(legacy, exported_changed)["components_changed"]
+        self.assertIs(visibility["before"]["exported"], False)
+        self.assertIs(visibility["after"]["exported"], True)

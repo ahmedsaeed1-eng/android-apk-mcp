@@ -18,11 +18,14 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from .adb_import import export_installed_apks
+from .android_manifest import MAX_MANIFEST_BYTES, inspect_manifest
 from .apk_library import ApkLibrary
 from .dart_analysis import analyze_dart, dart_engine_status
 from .dex_analysis import analyze_dex, dex_engine_status
+from .manifest_review import review_manifests
 from .native_analysis import analyze_native
 from .resource_analysis import analyze_resources
+from .smali_analysis import analyze_smali, smali_engine_status
 
 LOG = logging.getLogger(__name__)
 RUN_ID = re.compile(r"[0-9a-f]{32}")
@@ -79,7 +82,11 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def analysis_engines() -> dict:
-    return {"dex": dex_engine_status(), "dart": dart_engine_status()}
+    return {
+        "dex": dex_engine_status(),
+        "dart": dart_engine_status(),
+        "smali": smali_engine_status(),
+    }
 
 
 class ReleaseAnalysis:
@@ -184,6 +191,8 @@ class ReleaseAnalysis:
                 diagnostic = outcome.get("issue") or outcome.get("diagnostic")
                 if diagnostic:
                     item["diagnostic"] = diagnostic
+                if kind == "dex" and "class_name_summary" in outcome:
+                    item["class_name_summary"] = outcome["class_name_summary"]
             elif entry["status"] == "staged":
                 item["analysis_status"] = (
                     "inventoried"
@@ -196,6 +205,16 @@ class ReleaseAnalysis:
         result["total"] = len(all_inputs)
         return result
 
+    def review_manifest(self, release_id: str, limit: int = 50, offset: int = 0) -> dict:
+        release = self.library._load(release_id)
+        manifests = []
+        for part in release["parts"].values():
+            with self._verified_archive(part["sha256"]) as (apk, _):
+                with apk.open("AndroidManifest.xml") as manifest:
+                    data = manifest.read(MAX_MANIFEST_BYTES + 1)
+                manifests.append(inspect_manifest(data))
+        return {**review_manifests(manifests, limit, offset), "release_id": release_id}
+
     def _update(self, state: dict, **changes) -> None:
         state.update(changes, updated_at=now())
         write_json(self._run_path(state["id"]) / "report.json", state)
@@ -206,10 +225,13 @@ class ReleaseAnalysis:
         release_id: str | None = None,
         package: str | None = None,
         serial: str | None = None,
+        include_smali: bool = False,
         background: bool = False,
     ) -> dict:
         if (release_id is None) == (package is None):
             raise ValueError("Select either an archived release or an Android package on a device.")
+        if include_smali and release_id is None:
+            raise ValueError("Import the APK set before requesting the optional Smali pass.")
         if release_id is not None:
             self.library.inspect_release(release_id)
         if not self._busy.acquire(blocking=False):
@@ -218,6 +240,8 @@ class ReleaseAnalysis:
             )
         try:
             source = {"release_id": release_id} if release_id is not None else {"package": package}
+            if include_smali:
+                source["include_smali"] = True
             if serial is not None and package is not None:
                 source["requested_serial"] = serial
             state = self._new(source)
@@ -380,6 +404,21 @@ class ReleaseAnalysis:
                         result.native_files.append((split, member, target))
         return result
 
+    @staticmethod
+    def _smali(selected: AnalysisInputs, work: Path, output: Path) -> dict:
+        parts: dict[str, list[dict]] = {}
+        for item in selected.code:
+            if item["status"] == "staged" and DEX.fullmatch(item["member"]):
+                parts.setdefault(item["split"] or "", []).append(item)
+        apks = []
+        for index, (split, entries) in enumerate(parts.items()):
+            path = work / f"smali-{index:02d}.apk"
+            with ZipFile(path, "x") as apk:
+                for entry in entries:
+                    apk.write(work / entry["input_file"], entry["member"])
+            apks.append((split, path))
+        return analyze_smali(apks, output)
+
     def _analyze(self, state: dict) -> None:
         release = self.library._load(state["release_id"])
         summary = self.library._summary(release, detailed=True)
@@ -432,6 +471,9 @@ class ReleaseAnalysis:
             self._update(state, step="inspecting_native_libraries")
             native = analyze_native(selected.native_files, output / "native")
             stages = {"dex": dex, "dart": dart, "resources": resources, "native": native}
+            if state["source"].get("include_smali"):
+                self._update(state, step="disassembling_smali")
+                stages["smali"] = self._smali(selected, inputs, output / "smali")
             covered = sum(item["status"] == "staged" for item in selected.code)
             resource_coverage = sum(item["status"] == "staged" for item in selected.resources)
             native_coverage = sum(item["status"] == "staged" for item in selected.native)
@@ -455,6 +497,9 @@ class ReleaseAnalysis:
                 "DEX, supported Flutter AOT, and native ELF structure. "
                 "Decompiled code is a reconstruction. Runtime evidence comes from a separate benchmark."
             )
+            smali_line = (
+                f"- Apktool (Smali): {stages['smali']['status']}\n" if "smali" in stages else ""
+            )
             (output / "summary.md").write_text(
                 f"# Android analysis\n\n"
                 f"Package: `{summary['package']}`\n\nRelease ID: `{release['id']}`\n\n"
@@ -466,7 +511,8 @@ class ReleaseAnalysis:
                 f"- JADX (DEX): {dex['status']}\n"
                 f"- Jadart (Flutter AOT): {dart['status']}\n"
                 f"- Android resources: {resources['status']}\n"
-                f"- Native libraries (ELF): {native['status']}\n\n"
+                f"- Native libraries (ELF): {native['status']}\n"
+                f"{smali_line}\n"
                 f"{scope}\n\nSee `inventory.json` for input evidence and the parent `report.json` for details.\n",
                 encoding="utf-8",
             )
