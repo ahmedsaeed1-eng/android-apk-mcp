@@ -2,7 +2,8 @@
 /.tools/
 /build/
 /dist/
-/*.egg-info/
+*.egg-info/
+/.ruff_cache/
 /data/
 **/__pycache__/
 *.pyc

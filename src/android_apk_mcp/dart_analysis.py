@@ -1,4 +1,5 @@
 """Read Android Flutter AOT code with the locally installed Jadart engine."""
+
 from __future__ import annotations
 
 import hashlib
@@ -14,6 +15,8 @@ import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
+
+from ._paths import checkout_root
 
 MAX_LIBRARY_BYTES = 256 * 1024**2
 MAX_OUTPUT_BYTES = 256 * 1024**2
@@ -39,21 +42,30 @@ def _engine_command() -> tuple[str, ...]:
     configured = os.environ.get("MCP_JADART_EXE")
     if configured:
         path = Path(configured)
-        if not path.is_absolute() or not path.is_file() or (os.name == "nt" and path.suffix.lower() != ".exe"):
-            raise AnalysisError("MCP_JADART_EXE must be an absolute path to the local Jadart executable.")
+        if (
+            not path.is_absolute()
+            or not path.is_file()
+            or (os.name == "nt" and path.suffix.lower() != ".exe")
+        ):
+            raise AnalysisError(
+                "MCP_JADART_EXE must be an absolute path to the local Jadart executable."
+            )
         return (str(path.resolve()),)
 
     try:
         importlib.metadata.version("Jadart")
     except importlib.metadata.PackageNotFoundError:
-        root = Path(__file__).resolve().parent
-        relative = Path("Scripts/python.exe") if os.name == "nt" else Path("bin/python")
-        for venv in (root / ".venv", root / ".tools" / "jadart" / ".venv"):
-            interpreter = venv / relative
-            package = interpreter.with_name("jadart.exe" if os.name == "nt" else "jadart")
-            if interpreter.is_file() and package.is_file():
-                return (str(interpreter), "-I", "-m", "jadart")
-        raise AnalysisError("Install Jadart with its disassembly extra in the project virtual environment.") from None
+        root = checkout_root()
+        if root is not None:
+            relative = Path("Scripts/python.exe") if os.name == "nt" else Path("bin/python")
+            for venv in (root / ".venv", root / ".tools" / "jadart" / ".venv"):
+                interpreter = venv / relative
+                package = interpreter.with_name("jadart.exe" if os.name == "nt" else "jadart")
+                if interpreter.is_file() and package.is_file():
+                    return (str(interpreter), "-I", "-m", "jadart")
+        raise AnalysisError(
+            "Install Jadart with its disassembly extra in the project virtual environment."
+        ) from None
     return (sys.executable, "-I", "-m", "jadart")
 
 
@@ -82,9 +94,18 @@ def _stop(process: subprocess.Popen) -> None:
         system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
         with suppress(OSError, subprocess.TimeoutExpired):
             subprocess.run(
-                [str(system_root / "System32" / "taskkill.exe"), "/T", "/F", "/PID", str(process.pid)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
+                [
+                    str(system_root / "System32" / "taskkill.exe"),
+                    "/T",
+                    "/F",
+                    "/PID",
+                    str(process.pid),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                creationflags=subprocess.CREATE_NO_WINDOW,
             )
     else:
         with suppress(ProcessLookupError):
@@ -95,7 +116,10 @@ def _stop(process: subprocess.Popen) -> None:
 
 
 def _invoke(
-    engine: tuple[str, ...], args: list[str], cwd: Path, deadline: float,
+    engine: tuple[str, ...],
+    args: list[str],
+    cwd: Path,
+    deadline: float,
     output: Path | None = None,
 ) -> tuple[int, bytes]:
     if time.monotonic() >= deadline:
@@ -108,8 +132,14 @@ def _invoke(
     with tempfile.TemporaryFile(dir=cwd) as response:
         try:
             process = subprocess.Popen(
-                [*engine, *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=response,
-                stderr=subprocess.DEVNULL, creationflags=flags, start_new_session=(os.name != "nt"),
+                [*engine, *args],
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=response,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+                start_new_session=(os.name != "nt"),
             )
         except OSError as error:
             raise AnalysisError("Could not start the configured Jadart executable.") from error
@@ -153,16 +183,27 @@ def dart_engine_status() -> dict:
 
 
 def _json_call(
-    engine: tuple[str, ...], command: str, binary: Path, cwd: Path, deadline: float,
-    *args: str, output: Path | None = None,
+    engine: tuple[str, ...],
+    command: str,
+    binary: Path,
+    cwd: Path,
+    deadline: float,
+    *args: str,
+    output: Path | None = None,
 ) -> tuple[int, dict]:
     status, raw = _invoke(
-        engine, [command, "-j", str(binary), *args], cwd, deadline, output=output,
+        engine,
+        [command, "-j", str(binary), *args],
+        cwd,
+        deadline,
+        output=output,
     )
     try:
         result = json.loads(raw)
     except (ValueError, RecursionError) as error:
-        raise AnalysisError(f"Jadart returned no valid JSON for {command} (exit {status}).") from error
+        raise AnalysisError(
+            f"Jadart returned no valid JSON for {command} (exit {status})."
+        ) from error
     if not isinstance(result, dict):
         raise AnalysisError(f"Jadart returned an unexpected response for {command}.")
     return status, result
@@ -187,12 +228,21 @@ def _text_field(value: object) -> str | None:
 
 
 def _variant(
-    engine: tuple[str, ...], binary: Path, output: Path, cwd: Path, deadline: float, tier: int,
+    engine: tuple[str, ...],
+    binary: Path,
+    output: Path,
+    cwd: Path,
+    deadline: float,
+    tier: int,
 ) -> dict:
     code, info = _json_call(engine, "info", binary, cwd, deadline)
     if code or info.get("ok") is not True:
         kind = _text_field(info.get("type"))
-        state = "unsupported" if kind in {"UnknownEpoch", "UnsupportedArch", "UnsupportedTarget"} else "failed"
+        state = (
+            "unsupported"
+            if kind in {"UnknownEpoch", "UnsupportedArch", "UnsupportedTarget"}
+            else "failed"
+        )
         return {"status": state, "diagnostic": kind or "snapshot_info_failed"}
     snapshots = info.get("snapshots")
     snapshot = snapshots.get("isolate") if isinstance(snapshots, dict) else None
@@ -219,36 +269,62 @@ def _variant(
     output.mkdir()
     if tier == 0:
         code, structure = _json_call(engine, "classes", binary, cwd, deadline)
-        if code or structure.get("ok") is not True or not isinstance(structure.get("classes"), list):
+        if (
+            code
+            or structure.get("ok") is not True
+            or not isinstance(structure.get("classes"), list)
+        ):
             return {**result, "status": "failed", "diagnostic": "class_structure_export_failed"}
         _write_json(output / "classes.json", structure)
         return {
-            **result, "status": "partial", "structure_classes": len(structure["classes"]),
-            "diagnostic": "architecture_structure_only", "artifacts": ["classes.json"],
+            **result,
+            "status": "partial",
+            "structure_classes": len(structure["classes"]),
+            "diagnostic": "architecture_structure_only",
+            "artifacts": ["classes.json"],
         }
 
     code, exported = _json_call(
-        engine, "export", binary, cwd, deadline, "-q", "-t", str(tier), "-o", str(output),
+        engine,
+        "export",
+        binary,
+        cwd,
+        deadline,
+        "-q",
+        "-t",
+        str(tier),
+        "-o",
+        str(output),
         output=output,
     )
     if code or exported.get("ok") is not True:
-        return {**result, "status": "failed", "diagnostic": _text_field(exported.get("type")) or "export_failed"}
+        return {
+            **result,
+            "status": "failed",
+            "diagnostic": _text_field(exported.get("type")) or "export_failed",
+        }
     _tree_usage(output)
     # The source tree and concise summary are reviewable deliverables. Leave raw
     # literal/object pools inside the temporary engine workspace.
     files = output / "sources"
-    source_files = sum(1 for path in files.rglob("*.dart") if path.is_file()) if files.is_dir() else 0
+    source_files = (
+        sum(1 for path in files.rglob("*.dart") if path.is_file()) if files.is_dir() else 0
+    )
     if not source_files:
         return {**result, "status": "failed", "diagnostic": "no_source_files"}
     artifacts = ["sources"]
     if (output / "summary.txt").is_file():
         artifacts.append("summary.txt")
     return {
-        **result, "status": "complete" if tier == 3 else "partial",
+        **result,
+        "status": "complete" if tier == 3 else "partial",
         "diagnostic": None if tier == 3 else "architecture_control_flow_only",
-        "source_files": source_files, "artifacts": artifacts,
+        "source_files": source_files,
+        "artifacts": artifacts,
         "methods_listed": exported.get("methods", 0) if type(exported.get("methods")) is int else 0,
-        "libraries_listed": exported.get("libraries", 0) if type(exported.get("libraries")) is int else 0,
+        "libraries_listed": (
+            exported.get("libraries", 0) if type(exported.get("libraries")) is int else 0
+        ),
     }
 
 
@@ -273,7 +349,9 @@ def analyze_dart(libraries: list[tuple[str, str, Path]], output_dir: Path) -> di
             flutter.setdefault(abi, []).append(part)
     variants: list[dict] = []
     report = {
-        "engine": "Jadart", "variants": variants, "input_variants": len(apps),
+        "engine": "Jadart",
+        "variants": variants,
+        "input_variants": len(apps),
         "flutter_engine_abis": sorted(flutter),
         "limitations": [
             "AOT output is approximate. Inlining, stripping and obfuscation limit source recovery.",
@@ -283,7 +361,11 @@ def analyze_dart(libraries: list[tuple[str, str, Path]], output_dir: Path) -> di
     }
     if not apps:
         if flutter:
-            return {**report, "status": "partial", "diagnostic": "flutter_engine_present_without_libapp"}
+            return {
+                **report,
+                "status": "partial",
+                "diagnostic": "flutter_engine_present_without_libapp",
+            }
         return {**report, "status": "not_applicable"}
 
     output_dir = output_dir.resolve()
@@ -295,7 +377,9 @@ def analyze_dart(libraries: list[tuple[str, str, Path]], output_dir: Path) -> di
             engine, version = _probe_engine(temporary)
         except (OSError, AnalysisError) as error:
             return {
-                **report, "status": "tool_unavailable", "diagnostic": str(error),
+                **report,
+                "status": "tool_unavailable",
+                "diagnostic": str(error),
                 "pending_app_abis": sorted({entry[0] for entry in apps}),
             }
         report["engine_version"] = version
@@ -309,11 +393,15 @@ def analyze_dart(libraries: list[tuple[str, str, Path]], output_dir: Path) -> di
         for index, (abi, scope, member, binary) in enumerate(apps[:MAX_VARIANTS], start=1):
             evidence = {"split": scope or None, "member": member}
             group = {
-                "abi": abi, "origins": [evidence], "flutter_engine_parts": flutter.get(abi, []),
+                "abi": abi,
+                "origins": [evidence],
+                "flutter_engine_parts": flutter.get(abi, []),
             }
             operation = OPERATIONS.get(abi)
             if operation is None:
-                variants.append({**group, "status": "unsupported", "diagnostic": "unsupported_android_abi"})
+                variants.append(
+                    {**group, "status": "unsupported", "diagnostic": "unsupported_android_abi"}
+                )
                 continue
             machine, analysis_format, tier = operation
             group["format"] = analysis_format
@@ -324,7 +412,9 @@ def analyze_dart(libraries: list[tuple[str, str, Path]], output_dir: Path) -> di
                 if size > MAX_LIBRARY_BYTES:
                     raise AnalysisError("libapp.so exceeds the per-variant size limit.")
                 if _elf_machine(binary) != machine:
-                    raise AnalysisError("libapp.so ELF architecture does not match its Android ABI.")
+                    raise AnalysisError(
+                        "libapp.so ELF architecture does not match its Android ABI."
+                    )
                 with binary.open("rb") as stream:
                     sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
                 group.update(bytes=size, sha256=sha256)
@@ -342,11 +432,18 @@ def analyze_dart(libraries: list[tuple[str, str, Path]], output_dir: Path) -> di
                     for filename in artifacts:
                         (stage / filename).rename(ready / filename)
                     size, count = _tree_usage(ready)
-                    if published_bytes + size > MAX_OUTPUT_BYTES or published_files + count > MAX_OUTPUT_FILES:
-                        raise AnalysisError("Combined Dart artifacts exceed the local output limit.")
+                    if (
+                        published_bytes + size > MAX_OUTPUT_BYTES
+                        or published_files + count > MAX_OUTPUT_FILES
+                    ):
+                        raise AnalysisError(
+                            "Combined Dart artifacts exceed the local output limit."
+                        )
                     result_dir = output_dir / label
                     if result_dir.exists():
-                        raise AnalysisError("Dart analysis destination already contains this variant.")
+                        raise AnalysisError(
+                            "Dart analysis destination already contains this variant."
+                        )
                     ready.rename(result_dir)
                     published_bytes += size
                     published_files += count

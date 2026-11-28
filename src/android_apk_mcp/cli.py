@@ -7,14 +7,10 @@ import sqlite3
 import sys
 from pathlib import Path
 
-if __package__:
-    from .adb_import import export_installed_apks, list_devices
-    from .apk_library import ApkLibrary
-    from .release_analysis import ReleaseAnalysis, analysis_engines
-else:
-    from adb_import import export_installed_apks, list_devices
-    from apk_library import ApkLibrary
-    from release_analysis import ReleaseAnalysis, analysis_engines
+from ._paths import checkout_root
+from .adb_import import export_installed_apks, list_devices
+from .apk_library import ApkLibrary
+from .release_analysis import ReleaseAnalysis, analysis_engines
 
 
 def default_library() -> Path:
@@ -22,8 +18,8 @@ def default_library() -> Path:
     if configured:
         return Path(configured).expanduser()
 
-    source_root = Path(__file__).resolve().parent
-    if not __package__ or (source_root / "pyproject.toml").is_file():
+    source_root = checkout_root()
+    if source_root is not None:
         return source_root / "data"
 
     if os.name == "nt":
@@ -42,13 +38,17 @@ def run(argv: list[str] | None = None) -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="MCP | Local Android APK library for developers")
     parser.add_argument(
-        "--library", type=Path, default=default_library(),
+        "--library",
+        type=Path,
+        default=default_library(),
         help="Library directory (also configurable with ANDROID_APK_MCP_LIBRARY)",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="Run the MCP stdio server")
     commands.add_parser("devices", help="List Android devices reported by ADB")
-    adb = commands.add_parser("import-device", help="Archive an installed APK set using authorized ADB")
+    adb = commands.add_parser(
+        "import-device", help="Archive an installed APK set using authorized ADB"
+    )
     adb.add_argument("package")
     adb.add_argument("--serial")
     scan_device = commands.add_parser("analyze-device", help="Copy and analyze an installed app")
@@ -85,10 +85,7 @@ def run(argv: list[str] | None = None) -> None:
 
     try:
         if args.command == "serve":
-            if __package__:
-                from .mcp_server import create_server
-            else:
-                from mcp_server import create_server
+            from .mcp_server import create_server
 
             create_server(args.library).run(transport="stdio")
             return
@@ -98,7 +95,13 @@ def run(argv: list[str] | None = None) -> None:
             result = analysis_engines()
         else:
             store = ApkLibrary(args.library)
-            if args.command in {"analyze", "analyze-device", "analyze-apks", "analysis-report", "analyses"}:
+            if args.command in {
+                "analyze",
+                "analyze-device",
+                "analyze-apks",
+                "analysis-report",
+                "analyses",
+            }:
                 analyses = ReleaseAnalysis(store)
                 if args.command == "analyze-device":
                     result = analyses.start(package=args.package, serial=args.serial)
@@ -120,7 +123,9 @@ def run(argv: list[str] | None = None) -> None:
             elif args.command == "compare":
                 result = store.compare(args.before_id, args.after_id)
             elif args.command == "note":
-                result = store.add_observation(args.release_id, args.title, args.behavior, args.evidence)
+                result = store.add_observation(
+                    args.release_id, args.title, args.behavior, args.evidence
+                )
             elif args.command == "inspect":
                 result = store.inspect_release(args.release_id)
             elif args.command == "export":
@@ -128,11 +133,14 @@ def run(argv: list[str] | None = None) -> None:
             else:
                 result = store.implementation_brief(args.release_id)
         print(json.dumps(result, indent=2, ensure_ascii=False))
-        if args.command in {"analyze", "analyze-device", "analyze-apks"} and result["status"] == "failed":
+        if (
+            args.command in {"analyze", "analyze-device", "analyze-apks"}
+            and result["status"] == "failed"
+        ):
             parser.exit(1)
     except ModuleNotFoundError as error:
         if error.name == "mcp":
-            parser.exit(1, "Install the MCP SDK with python -m pip install -r requirements.txt.\n")
+            parser.exit(1, "Install the MCP SDK through python -m pip install .\n")
         raise
     except (ValueError, OSError, sqlite3.Error, RuntimeError) as error:
         parser.exit(1, f"{error}\n")

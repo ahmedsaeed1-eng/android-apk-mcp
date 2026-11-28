@@ -10,8 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from ._paths import checkout_root
 
-DEFAULT_JADX_JAR = Path(__file__).resolve().parent / ".tools" / "jadx" / "jadx.jar"
 JADX_RELEASE = "https://github.com/skylot/jadx/releases"
 MAX_DEX_FILES = 96
 MAX_OUTPUT_BYTES = 768 * 1024 * 1024
@@ -25,9 +25,15 @@ VERSION_TIMEOUT_SECONDS = 15
 
 
 def _engine_paths() -> tuple[Path, Path]:
-    jar = Path(os.environ.get("MCP_JADX_JAR") or DEFAULT_JADX_JAR).expanduser()
-    if not jar.is_absolute() or jar.suffix.lower() != ".jar" or not jar.is_file():
-        raise ValueError("Set MCP_JADX_JAR to an absolute JADX fat JAR or install .tools/jadx/jadx.jar.")
+    configured = os.environ.get("MCP_JADX_JAR")
+    root = checkout_root()
+    jar = Path(configured).expanduser() if configured else None
+    if jar is None and root is not None:
+        jar = root / ".tools" / "jadx" / "jadx.jar"
+    if jar is None or not jar.is_absolute() or jar.suffix.lower() != ".jar" or not jar.is_file():
+        raise ValueError(
+            "Set MCP_JADX_JAR to an absolute JADX fat JAR or install .tools/jadx/jadx.jar."
+        )
     executable = os.environ.get("MCP_JAVA_EXECUTABLE") or shutil.which("java")
     if not executable:
         raise ValueError("Install Java 11 or newer and put java on PATH.")
@@ -41,11 +47,14 @@ def _engine_paths() -> tuple[Path, Path]:
 def _engine_environment(work: Path) -> dict[str, str]:
     blocked = {"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH"}
     env = {
-        name: value for name, value in os.environ.items()
+        name: value
+        for name, value in os.environ.items()
         if name.upper() not in blocked and not name.upper().startswith("JADX_")
     }
     for key, name in {
-        "JADX_CONFIG_DIR": "config", "JADX_CACHE_DIR": "cache", "JADX_TMP_DIR": "tmp"
+        "JADX_CONFIG_DIR": "config",
+        "JADX_CACHE_DIR": "cache",
+        "JADX_TMP_DIR": "tmp",
     }.items():
         folder = work / name
         folder.mkdir(exist_ok=True)
@@ -55,22 +64,39 @@ def _engine_environment(work: Path) -> dict[str, str]:
 
 def _java_command(java: Path, jar: Path, work: Path) -> list[str]:
     return [
-        str(java), "-Xms32m", "-Xmx1536m", "-Dfile.encoding=UTF-8",
-        "-Duser.language=en", "-Duser.country=US",
-        f"-Djava.io.tmpdir={work / 'tmp'}", "-cp", str(jar), "jadx.cli.JadxCLI",
+        str(java),
+        "-Xms32m",
+        "-Xmx1536m",
+        "-Dfile.encoding=UTF-8",
+        "-Duser.language=en",
+        "-Duser.country=US",
+        f"-Djava.io.tmpdir={work / 'tmp'}",
+        "-cp",
+        str(jar),
+        "jadx.cli.JadxCLI",
     ]
 
 
 def _engine_version(java: Path, jar: Path, work: Path) -> str:
     env = _engine_environment(work)
     result = subprocess.run(
-        [*_java_command(java, jar, work), "--version"], cwd=work, env=env,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        timeout=VERSION_TIMEOUT_SECONDS, check=False,
+        [*_java_command(java, jar, work), "--version"],
+        cwd=work,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=VERSION_TIMEOUT_SECONDS,
+        check=False,
     )
     version = result.stdout.decode("utf-8", errors="replace").strip()
-    if result.returncode != 0 or re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}(?:[-+][A-Za-z0-9.-]{1,48})?", version) is None:
-        raise ValueError("JADX did not return a supported version. Check the CLI JAR and Java installation.")
+    if (
+        result.returncode != 0
+        or re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}(?:[-+][A-Za-z0-9.-]{1,48})?", version) is None
+    ):
+        raise ValueError(
+            "JADX did not return a supported version. Check the CLI JAR and Java installation."
+        )
     return version
 
 
@@ -81,7 +107,11 @@ def dex_engine_status() -> dict:
         with tempfile.TemporaryDirectory(prefix="mcp-jadx-") as folder:
             version = _engine_version(java, jar, Path(folder))
     except (OSError, subprocess.TimeoutExpired):
-        return {"engine": "jadx", "status": "unavailable", "reason": "Could not start the local JADX CLI."}
+        return {
+            "engine": "jadx",
+            "status": "unavailable",
+            "reason": "Could not start the local JADX CLI.",
+        }
     except ValueError as exc:
         return {"engine": "jadx", "status": "unavailable", "reason": str(exc)}
     return {"engine": "jadx", "status": "available", "version": version}
@@ -103,7 +133,11 @@ def _dex_header(source: Path) -> dict:
 
 
 def _inspect_output(
-    directory: Path, byte_budget: int, file_budget: int, *, make_index: bool,
+    directory: Path,
+    byte_budget: int,
+    file_budget: int,
+    *,
+    make_index: bool,
 ) -> tuple[list[dict], int]:
     """Collect local output metadata with path and resource limits."""
     files = []
@@ -132,13 +166,27 @@ def _inspect_output(
 
 
 def _run_jadx(
-    java: Path, jar: Path, source: Path, target: Path, work: Path, timeout: float,
-    byte_budget: int, file_budget: int, *, fallback: bool = False,
+    java: Path,
+    jar: Path,
+    source: Path,
+    target: Path,
+    work: Path,
+    timeout: float,
+    byte_budget: int,
+    file_budget: int,
+    *,
+    fallback: bool = False,
 ) -> tuple[int | None, str | None]:
     env = _engine_environment(work)
     command = [
-        *_java_command(java, jar, work), "--no-res", "--threads-count", "2",
-        "--log-level", "warn", "--output-dir", str(target),
+        *_java_command(java, jar, work),
+        "--no-res",
+        "--threads-count",
+        "2",
+        "--log-level",
+        "warn",
+        "--output-dir",
+        str(target),
     ]
     if fallback:
         command.extend(("--decompilation-mode", "fallback"))
@@ -146,8 +194,12 @@ def _run_jadx(
     log = target / "jadx.log"
     with log.open("wb") as logging:
         process = subprocess.Popen(
-            command, cwd=work, env=env, stdin=subprocess.DEVNULL,
-            stdout=logging, stderr=subprocess.STDOUT,
+            command,
+            cwd=work,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=logging,
+            stderr=subprocess.STDOUT,
         )
         started = time.monotonic()
         issue = None
@@ -180,7 +232,13 @@ def _run_jadx(
 
 
 def _collect_output(
-    target: Path, output: Path, input_name: str, byte_budget: int, file_budget: int, *, fallback: bool,
+    target: Path,
+    output: Path,
+    input_name: str,
+    byte_budget: int,
+    file_budget: int,
+    *,
+    fallback: bool,
 ) -> tuple[list[str], int, int, int]:
     # Reserve an entry for the index itself.
     files, size = _inspect_output(target, byte_budget, file_budget - 1, make_index=True)
@@ -188,7 +246,9 @@ def _collect_output(
     with index_file.open("w", encoding="utf-8", newline="\n") as stream:
         json.dump(
             {"input": input_name, "mode": "low_level" if fallback else "java", "files": files},
-            stream, ensure_ascii=False, indent=2,
+            stream,
+            ensure_ascii=False,
+            indent=2,
         )
         stream.write("\n")
     size += index_file.stat().st_size
@@ -205,8 +265,16 @@ def _collect_output(
 
 
 def _recover_low_level(
-    java: Path, jar: Path, source: Path, target: Path, work: Path, output: Path,
-    input_name: str, timeout: float, byte_budget: int, file_budget: int,
+    java: Path,
+    jar: Path,
+    source: Path,
+    target: Path,
+    work: Path,
+    output: Path,
+    input_name: str,
+    timeout: float,
+    byte_budget: int,
+    file_budget: int,
 ) -> tuple[dict, int, int]:
     result = {"status": "skipped", "source_files": 0, "artifacts": []}
     if timeout <= 0 or byte_budget <= 0 or file_budget <= 1:
@@ -215,14 +283,28 @@ def _recover_low_level(
     target.mkdir()
     try:
         exit_code, issue = _run_jadx(
-            java, jar, source, target, work, timeout, byte_budget, file_budget - 1, fallback=True,
+            java,
+            jar,
+            source,
+            target,
+            work,
+            timeout,
+            byte_budget,
+            file_budget - 1,
+            fallback=True,
         )
         artifacts, count, used_bytes, used_files = _collect_output(
-            target, output, input_name, byte_budget, file_budget, fallback=True,
+            target,
+            output,
+            input_name,
+            byte_budget,
+            file_budget,
+            fallback=True,
         )
     except (OSError, ValueError) as exc:
         result.update(
-            status="failed", issue=str(exc) if isinstance(exc, ValueError) else "engine_execution_error",
+            status="failed",
+            issue=str(exc) if isinstance(exc, ValueError) else "engine_execution_error",
         )
         shutil.rmtree(target)
         return result, 0, 0
@@ -230,7 +312,7 @@ def _recover_low_level(
         issue = "decompiler_errors"
     if not issue and not count:
         issue = "no_low_level_output"
-    status = (("partial" if count else "failed") if issue else "complete")
+    status = ("partial" if count else "failed") if issue else "complete"
     result.update(status=status, exit_code=exit_code, source_files=count, artifacts=artifacts)
     if issue:
         result["issue"] = issue
@@ -240,15 +322,20 @@ def _recover_low_level(
 def analyze_dex(dex_files: list[Path], output_dir: Path) -> dict:
     """Decompile staged Android DEX using offline JADX and return output metadata."""
     summary = {
-        "engine": "jadx", "status": "not_applicable", "inputs": [],
-        "inputs_total": len(dex_files), "source_files": 0, "fallback_source_files": 0,
+        "engine": "jadx",
+        "status": "not_applicable",
+        "inputs": [],
+        "inputs_total": len(dex_files),
+        "source_files": 0,
+        "fallback_source_files": 0,
         "artifacts": [],
     }
     if not dex_files:
         return summary
     if len(dex_files) > MAX_DEX_FILES:
         summary.update(
-            status="failed", issue="input_count_budget_exceeded",
+            status="failed",
+            issue="input_count_budget_exceeded",
             inputs=[{"input": path.name, "status": "skipped"} for path in dex_files],
         )
         return summary
@@ -262,9 +349,12 @@ def analyze_dex(dex_files: list[Path], output_dir: Path) -> dict:
             java, jar = _engine_paths()
             summary["version"] = _engine_version(java, jar, work)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-            reason = str(exc) if isinstance(exc, ValueError) else "Could not start the local JADX CLI."
+            reason = (
+                str(exc) if isinstance(exc, ValueError) else "Could not start the local JADX CLI."
+            )
             summary.update(
-                status="unavailable", reason=reason,
+                status="unavailable",
+                reason=reason,
                 inputs=[{"input": path.name, "status": "skipped"} for path in dex_files],
             )
             return summary
@@ -294,10 +384,22 @@ def analyze_dex(dex_files: list[Path], output_dir: Path) -> dict:
             target.mkdir()
             try:
                 exit_code, issue = _run_jadx(
-                    java, jar, source, target, work, remaining, byte_budget, file_budget - 1,
+                    java,
+                    jar,
+                    source,
+                    target,
+                    work,
+                    remaining,
+                    byte_budget,
+                    file_budget - 1,
                 )
                 artifacts, count, used_bytes, used_files = _collect_output(
-                    target, output, staged.name, byte_budget, file_budget, fallback=False,
+                    target,
+                    output,
+                    staged.name,
+                    byte_budget,
+                    file_budget,
+                    fallback=False,
                 )
             except (OSError, ValueError) as exc:
                 issue = str(exc) if isinstance(exc, ValueError) else "engine_execution_error"
@@ -313,15 +415,24 @@ def analyze_dex(dex_files: list[Path], output_dir: Path) -> dict:
                 issue = "no_java_output"
             result.update(
                 status=("partial" if count else "failed") if issue else "complete",
-                exit_code=exit_code, source_files=count, artifacts=artifacts,
+                exit_code=exit_code,
+                source_files=count,
+                artifacts=artifacts,
             )
             if issue:
                 result["issue"] = issue
             if issue == "decompiler_errors":
                 recovered, extra_bytes, extra_files = _recover_low_level(
-                    java, jar, source, target / "fallback", work, output,
-                    staged.name, min(deadline - time.monotonic(), FALLBACK_TIMEOUT_SECONDS),
-                    MAX_OUTPUT_BYTES - total_bytes, MAX_OUTPUT_FILES - total_files,
+                    java,
+                    jar,
+                    source,
+                    target / "fallback",
+                    work,
+                    output,
+                    staged.name,
+                    min(deadline - time.monotonic(), FALLBACK_TIMEOUT_SECONDS),
+                    MAX_OUTPUT_BYTES - total_bytes,
+                    MAX_OUTPUT_FILES - total_files,
                 )
                 result["fallback"] = recovered
                 total_bytes += extra_bytes
@@ -334,7 +445,13 @@ def analyze_dex(dex_files: list[Path], output_dir: Path) -> dict:
             summary["artifacts"].extend(artifacts)
 
     states = {item["status"] for item in summary["inputs"]}
-    summary["status"] = "complete" if states == {"complete"} else (
-        "partial" if "complete" in states or summary["source_files"] or summary["fallback_source_files"] else "failed"
+    summary["status"] = (
+        "complete"
+        if states == {"complete"}
+        else (
+            "partial"
+            if "complete" in states or summary["source_files"] or summary["fallback_source_files"]
+            else "failed"
+        )
     )
     return summary

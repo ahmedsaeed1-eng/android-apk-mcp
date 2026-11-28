@@ -13,10 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
-if __package__:
-    from .android_manifest import inspect_manifest
-else:
-    from android_manifest import inspect_manifest
+from .android_manifest import inspect_manifest
 
 MAX_APK = 2 * 1024**3
 MAX_RELEASE = 4 * 1024**3
@@ -42,9 +39,14 @@ def _check_zip_directory(path: Path) -> None:
     _, disk, central_disk, disk_count, count, size, start, comment = eocd.unpack_from(tail, index)
     end = archive_size - len(tail) + index
     if (
-        index + eocd.size + comment != len(tail) or disk or central_disk
-        or disk_count != count or count > MAX_ENTRIES or size > MAX_DIRECTORY
-        or start + size != end or (index >= 20 and tail[index - 20:index - 16] == b"PK\x06\x07")
+        index + eocd.size + comment != len(tail)
+        or disk
+        or central_disk
+        or disk_count != count
+        or count > MAX_ENTRIES
+        or size > MAX_DIRECTORY
+        or start + size != end
+        or (index >= 20 and tail[index - 20 : index - 16] == b"PK\x06\x07")
     ):
         raise ValueError("APK central directory is too large or has an unsupported layout.")
 
@@ -63,8 +65,12 @@ def _inventory(path: Path) -> dict:
                 name = member.filename
                 parts = PurePosixPath(name).parts
                 if (
-                    not parts or len(name) > 1024 or parts[0] == "/" or ".." in parts
-                    or "\\" in name or ":" in name
+                    not parts
+                    or len(name) > 1024
+                    or parts[0] == "/"
+                    or ".." in parts
+                    or "\\" in name
+                    or ":" in name
                     or any(ord(c) < 32 or ord(c) == 127 for c in name)
                     or name in entries
                 ):
@@ -85,7 +91,10 @@ def _inventory(path: Path) -> dict:
         name.startswith("assets/flutter_assets/") for name in entries
     ):
         frameworks.append("Flutter")
-    if any(name.endswith("/libreactnative.so") for name in native) or "assets/index.android.bundle" in entries:
+    if (
+        any(name.endswith("/libreactnative.so") for name in native)
+        or "assets/index.android.bundle" in entries
+    ):
         frameworks.append("React Native")
     if any(name.endswith("/libunity.so") for name in native):
         frameworks.append("Unity")
@@ -115,7 +124,8 @@ class ApkLibrary:
         if self.db.resolve().parent != self.root or self.db.is_symlink():
             raise ValueError("Library database must be a local file in the library.")
         with self.connection() as db:
-            db.executescript("""
+            db.executescript(
+                """
                 CREATE TABLE IF NOT EXISTS releases (
                     id TEXT PRIMARY KEY, package TEXT NOT NULL,
                     created TEXT NOT NULL, summary TEXT NOT NULL, payload TEXT NOT NULL
@@ -125,7 +135,8 @@ class ApkLibrary:
                     id INTEGER PRIMARY KEY, release_id TEXT NOT NULL REFERENCES releases(id),
                     title TEXT NOT NULL, behavior TEXT NOT NULL, evidence TEXT NOT NULL
                 );
-            """)
+            """
+            )
 
     def _directory(self, name: str) -> Path:
         directory = self.root / name
@@ -145,7 +156,7 @@ class ApkLibrary:
             db.close()
 
     def inbox_path(self, filename: str) -> Path:
-        if not filename or filename in {".", ".."} or re.search(r'[/\\:\x00-\x1f]', filename):
+        if not filename or filename in {".", ".."} or re.search(r"[/\\:\x00-\x1f]", filename):
             raise ValueError("Use a file name from the inbox.")
         path = self.inbox / filename
         if path.resolve().parent != self.inbox or path.is_symlink():
@@ -155,11 +166,14 @@ class ApkLibrary:
     def list_inbox(self, limit: int = 50, offset: int = 0) -> dict:
         limit, offset = _page(limit, offset)
         names = sorted(
-            item.name for item in self.inbox.iterdir()
-            if item.suffix.lower() == ".apk" and item.is_file()
-            and not item.is_symlink() and item.resolve().parent == self.inbox
+            item.name
+            for item in self.inbox.iterdir()
+            if item.suffix.lower() == ".apk"
+            and item.is_file()
+            and not item.is_symlink()
+            and item.resolve().parent == self.inbox
         )
-        return {"total": len(names), "files": names[offset:offset + limit]}
+        return {"total": len(names), "files": names[offset : offset + limit]}
 
     def import_inbox(self, filenames: list[str]) -> dict:
         return self.import_release([self.inbox_path(name) for name in filenames])
@@ -192,11 +206,15 @@ class ApkLibrary:
                 if entries > MAX_RELEASE_ENTRIES or entry_name_bytes > 12 * 1024**2:
                     raise ValueError("Release file inventory is too large.")
                 actual_split = part["manifest"]["split"]
-                if actual_split is not None and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}", actual_split):
+                if actual_split is not None and not re.fullmatch(
+                    r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}", actual_split
+                ):
                     raise ValueError("Invalid APK split name.")
                 split = actual_split or ""
                 if split in splits:
-                    raise ValueError("Release must have one base APK and at most one APK per split.")
+                    raise ValueError(
+                        "Release must have one base APK and at most one APK per split."
+                    )
                 part.update(sha256=digest.hexdigest(), bytes=size)
                 splits[split] = (snapshot, part)
 
@@ -222,7 +240,9 @@ class ApkLibrary:
             summary = self._summary(payload)
             with self.connection() as db:
                 db.execute("BEGIN IMMEDIATE")
-                previous = db.execute("SELECT summary FROM releases WHERE id=?", (release_id,)).fetchone()
+                previous = db.execute(
+                    "SELECT summary FROM releases WHERE id=?", (release_id,)
+                ).fetchone()
                 for snapshot, part in splits.values():
                     target = self._object_path(part["sha256"])
                     if target.exists():
@@ -233,8 +253,13 @@ class ApkLibrary:
                     return json.loads(previous[0])
                 db.execute(
                     "INSERT INTO releases (id, package, created, summary, payload) VALUES (?, ?, ?, ?, ?)",
-                    (release_id, package, stamp, json.dumps(summary, ensure_ascii=False),
-                     json.dumps(payload, ensure_ascii=False, separators=(",", ":"))),
+                    (
+                        release_id,
+                        package,
+                        stamp,
+                        json.dumps(summary, ensure_ascii=False),
+                        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                    ),
                 )
         return summary
 
@@ -252,26 +277,37 @@ class ApkLibrary:
         parts = payload["parts"]
         base = parts[""]["manifest"]
         summary = {
-            "id": payload["id"], "package": payload["package"], "created_at": payload["created_at"],
-            "version_name": base["version_name"], "version_code": base["version_code"],
-            "min_sdk": base["min_sdk"], "target_sdk": base["target_sdk"],
+            "id": payload["id"],
+            "package": payload["package"],
+            "created_at": payload["created_at"],
+            "version_name": base["version_name"],
+            "version_code": base["version_code"],
+            "min_sdk": base["min_sdk"],
+            "target_sdk": base["target_sdk"],
             "bytes": sum(part["bytes"] for part in parts.values()),
             "apk_count": len(parts),
-            "framework_hints": sorted({f for part in parts.values() for f in part["framework_hints"]}),
+            "framework_hints": sorted(
+                {f for part in parts.values() for f in part["framework_hints"]}
+            ),
             "abis": sorted({abi for part in parts.values() for abi in part["abis"]}),
         }
         if detailed:
             summary["apks"] = [
                 {
-                    "split": key or None, "sha256": part["sha256"], "bytes": part["bytes"],
-                    "files": len(part["entries"]), "dex_count": part["dex_count"],
+                    "split": key or None,
+                    "sha256": part["sha256"],
+                    "bytes": part["bytes"],
+                    "files": len(part["entries"]),
+                    "dex_count": part["dex_count"],
                     "manifest_format": part["manifest"]["format"],
                 }
                 for key, part in parts.items()
             ]
             summary["permission_count"] = len(ApkLibrary._permissions(payload))
             summary["component_count"] = len(ApkLibrary._components(payload))
-            launchers = sorted({name for part in parts.values() for name in part["manifest"]["launchers"]})
+            launchers = sorted(
+                {name for part in parts.values() for name in part["manifest"]["launchers"]}
+            )
             summary["launcher_count"] = len(launchers)
             summary["launchers"] = launchers[:100]
         return summary
@@ -283,7 +319,9 @@ class ApkLibrary:
             db.execute("BEGIN")
             total = db.execute("SELECT COUNT(*) FROM releases" + where, args).fetchone()[0]
             rows = db.execute(
-                "SELECT summary FROM releases" + where + " ORDER BY created DESC, id LIMIT ? OFFSET ?",
+                "SELECT summary FROM releases"
+                + where
+                + " ORDER BY created DESC, id LIMIT ? OFFSET ?",
                 (*args, limit, offset),
             ).fetchall()
         return {"total": total, "releases": [json.loads(row[0]) for row in rows]}
@@ -293,7 +331,9 @@ class ApkLibrary:
 
     @staticmethod
     def _permissions(release: dict) -> set[str]:
-        return {name for part in release["parts"].values() for name in part["manifest"]["permissions"]}
+        return {
+            name for part in release["parts"].values() for name in part["manifest"]["permissions"]
+        }
 
     @staticmethod
     def _components(release: dict) -> dict:
@@ -303,7 +343,9 @@ class ApkLibrary:
             for component in part["manifest"]["components"]
         }
 
-    def list_manifest(self, release_id: str, section: str, limit: int = 50, offset: int = 0) -> dict:
+    def list_manifest(
+        self, release_id: str, section: str, limit: int = 50, offset: int = 0
+    ) -> dict:
         limit, offset = _page(limit, offset)
         release = self._load(release_id)
         if section == "permissions":
@@ -315,19 +357,26 @@ class ApkLibrary:
             ]
         else:
             raise ValueError("Section must be permissions or components.")
-        return {"total": len(items), section: items[offset:offset + limit]}
+        return {"total": len(items), section: items[offset : offset + limit]}
 
-    def list_files(self, release_id: str, split: str = "", prefix: str = "", limit: int = 50, offset: int = 0) -> dict:
+    def list_files(
+        self, release_id: str, split: str = "", prefix: str = "", limit: int = 50, offset: int = 0
+    ) -> dict:
         limit, offset = _page(limit, offset)
         part = self._load(release_id)["parts"].get(split)
         if not part:
             raise ValueError("Unknown split. Use an empty split name for the base APK.")
         names = sorted(name for name in part["entries"] if name.startswith(prefix))
         return {
-            "total": len(names), "split": split or None,
+            "total": len(names),
+            "split": split or None,
             "files": [
-                {"path": name, "bytes": part["entries"][name][0], "crc32": f"{part['entries'][name][1]:08x}"}
-                for name in names[offset:offset + limit]
+                {
+                    "path": name,
+                    "bytes": part["entries"][name][0],
+                    "crc32": f"{part['entries'][name][1]:08x}",
+                }
+                for name in names[offset : offset + limit]
             ],
         }
 
@@ -347,7 +396,8 @@ class ApkLibrary:
             removed.append({"split": key[0] or None, **old_components[key]})
         changed = [
             {"split": key[0] or None, "before": old_components[key], "after": new_components[key]}
-            for key in sorted(left & right) if old_components[key] != new_components[key]
+            for key in sorted(left & right)
+            if old_components[key] != new_components[key]
         ]
         counts = Counter()
         files = []
@@ -362,17 +412,27 @@ class ApkLibrary:
                 if len(files) < limit:
                     files.append({"split": split or None, "path": name, "status": status})
         return {
-            "before": self._summary(before), "after": self._summary(after),
+            "before": self._summary(before),
+            "after": self._summary(after),
             "permissions_added": sorted(new_perms - old_perms)[:limit],
             "permissions_removed": sorted(old_perms - new_perms)[:limit],
-            "permission_counts": {"added": len(new_perms - old_perms), "removed": len(old_perms - new_perms)},
-            "components_added": added[:limit], "components_removed": removed[:limit],
+            "permission_counts": {
+                "added": len(new_perms - old_perms),
+                "removed": len(old_perms - new_perms),
+            },
+            "components_added": added[:limit],
+            "components_removed": removed[:limit],
             "components_changed": changed[:limit],
-            "component_counts": {"added": len(added), "removed": len(removed), "changed": len(changed)},
+            "component_counts": {
+                "added": len(added),
+                "removed": len(removed),
+                "changed": len(changed),
+            },
             "splits_added": sorted(new_parts.keys() - old_parts.keys()),
             "splits_removed": sorted(old_parts.keys() - new_parts.keys()),
             "apks_changed": [
-                key or None for key in sorted(old_parts.keys() & new_parts.keys())
+                key or None
+                for key in sorted(old_parts.keys() & new_parts.keys())
                 if old_parts[key]["sha256"] != new_parts[key]["sha256"]
             ],
             "file_counts": {key: counts[key] for key in ("added", "removed", "changed")},
@@ -384,7 +444,9 @@ class ApkLibrary:
         self._load(release_id)
         fields = (title.strip(), behavior.strip(), evidence.strip())
         if any(not field or len(field) > size for field, size in zip(fields, (120, 1600, 800))):
-            raise ValueError("Provide a title, behavior and evidence (up to 120, 1600 and 800 characters).")
+            raise ValueError(
+                "Provide a title, behavior and evidence (up to 120, 1600 and 800 characters)."
+            )
         with self.connection() as db:
             result = db.execute(
                 "INSERT INTO observations (release_id, title, behavior, evidence) VALUES (?, ?, ?, ?)",
@@ -402,7 +464,9 @@ class ApkLibrary:
                 "SELECT id, title, behavior, evidence FROM observations WHERE release_id=? ORDER BY id LIMIT ? OFFSET ?",
                 (release_id, limit, offset),
             ).fetchall()
-            total = db.execute("SELECT COUNT(*) FROM observations WHERE release_id=?", (release_id,)).fetchone()[0]
+            total = db.execute(
+                "SELECT COUNT(*) FROM observations WHERE release_id=?", (release_id,)
+            ).fetchone()[0]
         return {
             "release": release,
             "observation_count": total,
@@ -431,7 +495,9 @@ class ApkLibrary:
                 if output is not None:
                     output.write(block)
         if digest.hexdigest() != expected:
-            raise ValueError("Stored APK checksum does not match. Restore it from the original release.")
+            raise ValueError(
+                "Stored APK checksum does not match. Restore it from the original release."
+            )
 
     def export_release(self, release_id: str) -> dict:
         release = self._load(release_id)
@@ -455,8 +521,10 @@ class ApkLibrary:
                     if not target.exists():
                         raise
             if (
-                target.resolve() != target or not target.is_dir()
-                or {entry.name for entry in target.iterdir()} != {item["filename"] for item in files}
+                target.resolve() != target
+                or not target.is_dir()
+                or {entry.name for entry in target.iterdir()}
+                != {item["filename"] for item in files}
             ):
                 raise ValueError("Export destination has unexpected files.")
             for item in files:

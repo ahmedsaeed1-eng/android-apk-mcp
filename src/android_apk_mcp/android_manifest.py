@@ -5,7 +5,6 @@ from __future__ import annotations
 import struct
 import xml.etree.ElementTree as ET
 
-
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_XML_NODES = 20_000
 MAX_XML_DEPTH = 64
@@ -284,12 +283,7 @@ def _binary_attributes(
     data: bytes, position: int, end: int, strings: _StringPool
 ) -> dict[str, str | None]:
     start, width, count = struct.unpack_from("<HHH", data, position + 8)
-    if (
-        start < 20
-        or width < 20
-        or count > MAX_ATTRIBUTES
-        or position + start + width * count > end
-    ):
+    if start < 20 or width < 20 or count > MAX_ATTRIBUTES or position + start + width * count > end:
         raise ValueError("Invalid Android binary XML attribute bounds")
     attrs = {}
     for offset in range(position + start, position + start + width * count, width):

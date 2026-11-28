@@ -4,14 +4,9 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-if __package__:
-    from .adb_import import list_devices
-    from .apk_library import ApkLibrary
-    from .release_analysis import ReleaseAnalysis, analysis_engines
-else:
-    from adb_import import list_devices
-    from apk_library import ApkLibrary
-    from release_analysis import ReleaseAnalysis, analysis_engines
+from .adb_import import list_devices
+from .apk_library import ApkLibrary
+from .release_analysis import ReleaseAnalysis, analysis_engines
 
 
 def create_server(root: Path) -> FastMCP:
@@ -45,7 +40,9 @@ def create_server(root: Path) -> FastMCP:
         return library.import_inbox(filenames)
 
     @server.tool(annotations=read)
-    def list_releases(package: str | None = None, limit: int = 20, offset: int = 0) -> dict[str, Any]:
+    def list_releases(
+        package: str | None = None, limit: int = 20, offset: int = 0
+    ) -> dict[str, Any]:
         """List archived releases, optionally filtered by the exact Android package name."""
         return library.list_releases(package, limit, offset)
 
@@ -56,13 +53,18 @@ def create_server(root: Path) -> FastMCP:
 
     @server.tool(annotations=read)
     def list_manifest(
-        release_id: str, section: Literal["permissions", "components"], limit: int = 50, offset: int = 0
+        release_id: str,
+        section: Literal["permissions", "components"],
+        limit: int = 50,
+        offset: int = 0,
     ) -> dict[str, Any]:
         """List declared permissions or components, using the release ID and pagination."""
         return library.list_manifest(release_id, section, limit, offset)
 
     @server.tool(annotations=read)
-    def list_files(release_id: str, split: str = "", prefix: str = "", limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    def list_files(
+        release_id: str, split: str = "", prefix: str = "", limit: int = 50, offset: int = 0
+    ) -> dict[str, Any]:
         """List archive member metadata by path prefix. An empty split name selects the base APK."""
         return library.list_files(release_id, split, prefix, limit, offset)
 
@@ -72,7 +74,9 @@ def create_server(root: Path) -> FastMCP:
         return library.compare(before_id, after_id, limit)
 
     @server.tool(annotations=write)
-    def record_behavior(release_id: str, title: str, behavior: str, evidence: str) -> dict[str, Any]:
+    def record_behavior(
+        release_id: str, title: str, behavior: str, evidence: str
+    ) -> dict[str, Any]:
         """Record a developer observation with its source, such as a fixture run or documentation."""
         return library.add_observation(release_id, title, behavior, evidence)
 
@@ -101,7 +105,9 @@ def create_server(root: Path) -> FastMCP:
         """Start local static analysis of an archived release. Poll get_analysis with the returned ID."""
         return analyses.start(release_id=release_id, background=True)
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+    @server.tool(
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
+    )
     def start_device_analysis(package: str, serial: str | None = None) -> dict[str, Any]:
         """Copy the selected package's APKs from an authorized Android device, archive and analyze them."""
         return analyses.start(package=package, serial=serial, background=True)

@@ -1,12 +1,12 @@
 """Read installation packages through an already authorized Android Debug Bridge."""
 
-from contextlib import contextmanager
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Iterator
 
@@ -76,7 +76,7 @@ def _list_devices(adb: str) -> list[dict[str, str]]:
         raise AdbError("ADB returned an unrecognized device list.") from exc
 
     devices = []
-    for line in lines[header + 1:]:
+    for line in lines[header + 1 :]:
         fields = line.split()
         if len(fields) < 2:
             continue
@@ -136,7 +136,9 @@ def _apk_paths(output: str) -> list[str]:
             or not path.endswith(".apk")
             or any(part in {".", ".."} or not PATH_SEGMENT.fullmatch(part) for part in parts)
         ):
-            raise AdbError("Android returned a path outside the supported APK installation directories.")
+            raise AdbError(
+                "Android returned a path outside the supported APK installation directories."
+            )
         paths.append(path)
 
     if not paths:
@@ -169,8 +171,12 @@ def export_installed_apks(package: str, serial: str | None = None) -> Iterator[l
             if remaining <= 0:
                 raise AdbError("The Android APK export exceeded its total time limit.")
             local = Path(temporary) / f"part-{index:03d}.apk"
-            _run(adb, ["-s", device, "pull", remote, str(local)],
-                 operation=f"copying APK {index + 1} of {len(paths)}", timeout=min(180, remaining))
+            _run(
+                adb,
+                ["-s", device, "pull", remote, str(local)],
+                operation=f"copying APK {index + 1} of {len(paths)}",
+                timeout=min(180, remaining),
+            )
             size = local.stat().st_size if local.is_file() else 0
             if size == 0:
                 raise AdbError("ADB didn't return a complete APK file.")

@@ -1,11 +1,10 @@
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from dex_analysis import analyze_dex, dex_engine_status
-
+from android_apk_mcp.dex_analysis import analyze_dex, dex_engine_status
 
 PROJECT = Path(__file__).resolve().parent.parent
 
@@ -45,7 +44,9 @@ class DexAnalysisTests(unittest.TestCase):
             self.assertEqual(result["source_files"], 2)
             recovered, rejected = result["inputs"]
             self.assertEqual((recovered["input"], recovered["status"]), (valid.name, "complete"))
-            self.assertEqual((rejected["input"], rejected["issue"]), (malformed.name, "invalid_dex_input"))
+            self.assertEqual(
+                (rejected["input"], rejected["issue"]), (malformed.name, "invalid_dex_input")
+            )
             sources = output / "dex-001" / "sources" / "org" / "mcp" / "demo"
             self.assertTrue((sources / "MainActivity.java").is_file())
             self.assertTrue((sources / "AboutActivity.java").is_file())

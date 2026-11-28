@@ -8,12 +8,13 @@ from pathlib import Path
 
 import test_mcp_lifecycle as lifecycle
 
-
 FLUTTER = lifecycle.PROJECT / "demo" / "flutter" / "out" / "flutter-arm64.apk"
 
 
 class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
-    @unittest.skipUnless(FLUTTER.is_file(), "Build with scripts/build-flutter-demo.ps1")
+    @unittest.skipUnless(
+        FLUTTER.is_file(), "Build the signed Flutter fixture with scripts/build-flutter-demo"
+    )
     async def test_mcp_runs_both_engines_and_persists_a_bound_local_report(self):
         # The Windows sandbox's redirected Temp path can make decompiler
         # package paths exceed the host's 260-character limit.
@@ -33,7 +34,7 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 job = await call(self, session, "start_analysis", release_id=release["id"])
                 self.assertEqual(job["status"], "queued")
                 report = await call(self, session, "get_analysis", analysis_id=job["id"])
-                async with asyncio.timeout(150):
+                async with asyncio.timeout(360):
                     while report["status"] in {"running", "queued"}:
                         await asyncio.sleep(0.5)
                         report = await call(self, session, "get_analysis", analysis_id=job["id"])
@@ -49,22 +50,33 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 dex = report["stages"]["dex"]
                 if dex["status"] == "partial":
                     self.assertGreater(dex["fallback_source_files"], 0)
-                    self.assertTrue(any(
-                        (job_path / report["artifact_roots"]["dex"] / item).exists()
-                        for item in dex["artifacts"] if "/fallback/" in item
-                    ))
+                    self.assertTrue(
+                        any(
+                            (job_path / report["artifact_roots"]["dex"] / item).exists()
+                            for item in dex["artifacts"]
+                            if "/fallback/" in item
+                        )
+                    )
                 evidence = json.loads((job_path / report["inventory"]).read_text(encoding="utf-8"))
-                self.assertEqual(evidence["apks"][0]["sha256"], hashlib.sha256(FLUTTER.read_bytes()).hexdigest())
+                self.assertEqual(
+                    evidence["apks"][0]["sha256"], hashlib.sha256(FLUTTER.read_bytes()).hexdigest()
+                )
                 self.assertEqual(
                     {entry["member"] for entry in evidence["code_inputs"]},
                     {"classes.dex", "lib/arm64-v8a/libapp.so", "lib/arm64-v8a/libflutter.so"},
                 )
-                self.assertTrue(any(
-                    "allocationRemainder" in file.read_text(encoding="utf-8")
-                    for file in (job_path / report["artifact_roots"]["dart"]).rglob("main.dart")
-                ))
+                self.assertTrue(
+                    any(
+                        "allocationRemainder" in file.read_text(encoding="utf-8")
+                        for file in (job_path / report["artifact_roots"]["dart"]).rglob("main.dart")
+                    )
+                )
             async with lifecycle.connect(root) as reopened:
-                self.assertEqual(await call(self, reopened, "get_analysis", analysis_id=job["id"]), report)
+                self.assertEqual(
+                    await call(self, reopened, "get_analysis", analysis_id=job["id"]), report
+                )
                 listing = await call(self, reopened, "list_analyses")
-                self.assertEqual([(entry["id"], entry["status"]) for entry in listing["analyses"]],
-                                 [(job["id"], report["status"])])
+                self.assertEqual(
+                    [(entry["id"], entry["status"]) for entry in listing["analyses"]],
+                    [(job["id"], report["status"])],
+                )

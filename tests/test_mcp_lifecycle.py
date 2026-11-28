@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import os
 import shutil
 import sys
 import tempfile
@@ -11,7 +12,6 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-
 PROJECT = Path(__file__).resolve().parents[1]
 DEMO = PROJECT / "demo" / "out"
 FIXTURES = (DEMO / "demo-v1.apk", DEMO / "demo-v2.apk")
@@ -19,15 +19,22 @@ FIXTURES = (DEMO / "demo-v1.apk", DEMO / "demo-v2.apk")
 
 @asynccontextmanager
 async def connect(library: Path):
+    engine_env = {
+        key: os.environ[key]
+        for key in ("MCP_JADX_JAR", "MCP_JAVA_EXECUTABLE", "MCP_JADART_EXE")
+        if key in os.environ
+    }
     server = StdioServerParameters(
         command=sys.executable,
-        args=[str(PROJECT / "cli.py"), "--library", str(library), "serve"],
-        cwd=PROJECT,
-        env={"PYTHONUTF8": "1"},
+        args=["-m", "android_apk_mcp.cli", "--library", str(library), "serve"],
+        cwd=library,
+        env={"PYTHONUTF8": "1", **engine_env},
     )
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stderr:
         async with stdio_client(server, errlog=stderr) as (read, write):
-            async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=10)) as session:
+            async with ClientSession(
+                read, write, read_timeout_seconds=timedelta(seconds=10)
+            ) as session:
                 await session.initialize()
                 yield session
 
@@ -39,7 +46,10 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(result.structuredContent, dict, name)
         return result.structuredContent
 
-    @unittest.skipUnless(all(path.is_file() for path in FIXTURES), "Build fixtures with scripts/build-demo.ps1")
+    @unittest.skipUnless(
+        all(path.is_file() for path in FIXTURES),
+        "Build the Java APK fixtures with scripts/build-demo",
+    )
     async def test_archive_compare_document_and_export_real_android_releases(self):
         with tempfile.TemporaryDirectory(prefix="mcp-lifecycle-") as workspace:
             library = Path(workspace)
@@ -53,17 +63,32 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(35):
                 async with connect(library) as session:
                     tools = {tool.name for tool in (await session.list_tools()).tools}
-                    self.assertTrue({
-                        "list_inbox", "import_release", "list_releases", "inspect_release",
-                        "list_files", "list_manifest", "compare_releases", "record_behavior",
-                        "implementation_brief", "export_release",
-                    }.issubset(tools))
+                    self.assertTrue(
+                        {
+                            "list_inbox",
+                            "import_release",
+                            "list_releases",
+                            "inspect_release",
+                            "list_files",
+                            "list_manifest",
+                            "compare_releases",
+                            "record_behavior",
+                            "implementation_brief",
+                            "export_release",
+                        }.issubset(tools)
+                    )
                     self.assertEqual((await self.call(session, "list_releases"))["total"], 0)
-                    self.assertEqual(await self.call(session, "list_inbox", limit=1, offset=1), {
-                        "total": 3, "files": ["demo-v2.apk"],
-                    })
+                    self.assertEqual(
+                        await self.call(session, "list_inbox", limit=1, offset=1),
+                        {
+                            "total": 3,
+                            "files": ["demo-v2.apk"],
+                        },
+                    )
 
-                    invalid = await session.call_tool("import_release", {"filenames": ["invalid.apk"]})
+                    invalid = await session.call_tool(
+                        "import_release", {"filenames": ["invalid.apk"]}
+                    )
                     self.assertTrue(invalid.isError)
                     self.assertEqual((await self.call(session, "list_releases"))["total"], 0)
 
@@ -72,12 +97,19 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(before["package"], "org.mcp.demo")
                     self.assertEqual(after["package"], before["package"])
                     self.assertEqual((before["version_code"], after["version_code"]), (1, 2))
-                    self.assertEqual((before["version_name"], after["version_name"]), ("1.0", "2.0"))
+                    self.assertEqual(
+                        (before["version_name"], after["version_name"]), ("1.0", "2.0")
+                    )
                     self.assertNotEqual(after["id"], before["id"])
                     self.assertEqual(
-                        (await self.call(session, "import_release", filenames=["demo-v2.apk"]))["id"], after["id"]
+                        (await self.call(session, "import_release", filenames=["demo-v2.apk"]))[
+                            "id"
+                        ],
+                        after["id"],
                     )
-                    listing = await self.call(session, "list_releases", package="org.mcp.demo", limit=1)
+                    listing = await self.call(
+                        session, "list_releases", package="org.mcp.demo", limit=1
+                    )
                     self.assertEqual(listing["total"], 2)
                     self.assertEqual(len(listing["releases"]), 1)
 
@@ -89,38 +121,62 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     permissions = await self.call(
                         session, "list_manifest", release_id=after["id"], section="permissions"
                     )
-                    self.assertEqual(permissions, {"total": 1, "permissions": ["android.permission.VIBRATE"]})
-                    files = await self.call(session, "list_files", release_id=after["id"], prefix="classes")
+                    self.assertEqual(
+                        permissions, {"total": 1, "permissions": ["android.permission.VIBRATE"]}
+                    )
+                    files = await self.call(
+                        session, "list_files", release_id=after["id"], prefix="classes"
+                    )
                     self.assertEqual([entry["path"] for entry in files["files"]], ["classes.dex"])
 
-                    changes = await self.call(session, "compare_releases", before_id=before["id"], after_id=after["id"])
+                    changes = await self.call(
+                        session, "compare_releases", before_id=before["id"], after_id=after["id"]
+                    )
                     self.assertEqual(changes["permissions_added"], ["android.permission.VIBRATE"])
                     self.assertEqual(changes["permissions_removed"], [])
                     added = changes["components_added"]
-                    self.assertEqual([component["name"] for component in added], ["org.mcp.demo.AboutActivity"])
+                    self.assertEqual(
+                        [component["name"] for component in added], ["org.mcp.demo.AboutActivity"]
+                    )
                     self.assertIs(added[0]["exported"], False)
-                    self.assertIn("classes.dex", {entry["path"] for entry in changes["sample_files"]})
+                    self.assertIn(
+                        "classes.dex", {entry["path"] for entry in changes["sample_files"]}
+                    )
 
                     note = {
                         "title": "Sample counter",
                         "behavior": "The count increases when “Add sample” is pressed.",
                         "evidence": "MainActivity.java in the original demo fixture.",
                     }
-                    saved = await self.call(session, "record_behavior", release_id=after["id"], **note)
+                    saved = await self.call(
+                        session, "record_behavior", release_id=after["id"], **note
+                    )
                     brief = await self.call(session, "implementation_brief", release_id=after["id"])
                     self.assertEqual(brief["recorded_behaviors"], [{"id": saved["id"], **note}])
-                    old_brief = await self.call(session, "implementation_brief", release_id=before["id"])
+                    old_brief = await self.call(
+                        session, "implementation_brief", release_id=before["id"]
+                    )
                     self.assertEqual(old_brief["observation_count"], 0)
 
                     export = await self.call(session, "export_release", release_id=after["id"])
                     expected = hashlib.sha256(FIXTURES[1].read_bytes()).hexdigest()
                     self.assertEqual(details["apks"][0]["sha256"], expected)
-                    self.assertEqual(export["files"], [{"filename": "base.apk", "sha256": expected, "split": None}])
+                    self.assertEqual(
+                        export["files"],
+                        [{"filename": "base.apk", "sha256": expected, "split": None}],
+                    )
                     folder = Path(export["directory"])
                     self.assertEqual(folder, library.resolve() / "exports" / after["id"])
-                    self.assertEqual(hashlib.sha256((folder / "base.apk").read_bytes()).hexdigest(), expected)
+                    self.assertEqual(
+                        hashlib.sha256((folder / "base.apk").read_bytes()).hexdigest(), expected
+                    )
 
                 async with connect(library) as reopened:
                     self.assertEqual((await self.call(reopened, "list_releases"))["total"], 2)
-                    self.assertEqual(await self.call(reopened, "implementation_brief", release_id=after["id"]), brief)
-                    self.assertEqual(await self.call(reopened, "export_release", release_id=after["id"]), export)
+                    self.assertEqual(
+                        await self.call(reopened, "implementation_brief", release_id=after["id"]),
+                        brief,
+                    )
+                    self.assertEqual(
+                        await self.call(reopened, "export_release", release_id=after["id"]), export
+                    )

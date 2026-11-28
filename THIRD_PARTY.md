@@ -3,9 +3,12 @@
 | Component | Role | Source |
 | --- | --- | --- |
 | MCP Python SDK | MCP protocol and stdio transport | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) |
-| JADX | Optional DEX analysis engine | [Apache 2.0 license](https://github.com/skylot/jadx/blob/master/LICENSE) |
-| Jadart | Optional Flutter AOT analysis engine | [Jadart](https://github.com/IR0NBYTE/Jadart) |
+| JADX | Optional DEX analysis engine | [Official CLI distribution v1.5.6](https://github.com/skylot/jadx/releases/tag/v1.5.6) |
+| Jadart | Optional Flutter AOT analysis engine | [Pinned Python source](https://github.com/IR0NBYTE/Jadart/tree/ad51958555a3aea1c65315eaa883f30effccc40a/framework) |
+| Capstone | Disassembly dependency of Jadart | [Capstone package](https://pypi.org/project/capstone/) |
 | Android SDK Platform Tools | Optional ADB import | [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools) |
 | Flutter application template | Android project scaffold and launcher icons in the sample app | [Flutter license](demo/flutter/FLUTTER-LICENSE) |
 
 The analysis engines, Android platform tools, and generated sample APKs are installed or built separately from this source tree.
+
+The Bash installer verifies the JADX release archive before extracting its bundled JAR. Both setup scripts use the same Jadart commit. The Bash installer checks that Capstone can load its ARM64 backend and that the selected engines are available. For the installation commands and supported overrides, see [Optional analysis engines](README.md#optional-analysis-engines).

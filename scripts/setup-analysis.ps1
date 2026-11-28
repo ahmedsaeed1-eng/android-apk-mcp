@@ -6,7 +6,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $project '.venv\Scripts\python.exe'
-if (-not (Test-Path -LiteralPath $python)) {
+if (-not (Test-Path -LiteralPath $python) -or
+    -not (Test-Path -LiteralPath (Join-Path $project 'src\android_apk_mcp.egg-info'))) {
     & (Join-Path $PSScriptRoot 'setup.ps1')
 }
 
@@ -32,5 +33,5 @@ $jadart = 'Jadart[disasm] @ git+https://github.com/IR0NBYTE/Jadart.git@ad5195855
 if ($LASTEXITCODE -ne 0) {
     throw 'Could not install the pinned Jadart analysis engine.'
 }
-& $python (Join-Path $project 'cli.py') engines
+& $python -m android_apk_mcp.cli engines
 exit $LASTEXITCODE

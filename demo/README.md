@@ -4,6 +4,12 @@ This Java app is an original, local fixture for inspecting Android APKs and comp
 
 Build both releases from the project root using JDK 17 and Android SDK build-tools 36.0.0 with platform 35 installed.
 
+```bash
+bash scripts/build-demo.sh
+```
+
+Set `ANDROID_HOME` if the Bash script cannot find the Android SDK. For Windows, use:
+
 ```powershell
 & .\scripts\build-demo.ps1
 ```

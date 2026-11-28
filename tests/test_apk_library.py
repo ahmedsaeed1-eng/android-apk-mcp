@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from apk_library import ApkLibrary
+from android_apk_mcp.apk_library import ApkLibrary
 
 
 def write_fixture(path: Path, package="org.example.fixture", version=7, split=None):
@@ -14,7 +14,7 @@ def write_fixture(path: Path, package="org.example.fixture", version=7, split=No
         '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
         f'package="{package}" android:versionCode="{version}"{split_attribute}>'
         '<application android:label="Library test fixture" />'
-        '</manifest>'
+        "</manifest>"
     )
     with ZipFile(path, "w") as apk:
         apk.writestr("AndroidManifest.xml", manifest)
@@ -64,7 +64,7 @@ class ApkLibraryTests(unittest.TestCase):
 
     def test_input_budget_prevents_publication(self):
         base = self.fixture("base.apk")
-        with patch("apk_library.MAX_APK", base.stat().st_size - 1):
+        with patch("android_apk_mcp.apk_library.MAX_APK", base.stat().st_size - 1):
             with self.assertRaisesRegex(ValueError, "APK exceeds"):
                 self.library.import_inbox([base.name])
         self.assertEqual(self.library.list_releases()["total"], 0)

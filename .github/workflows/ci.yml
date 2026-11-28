@@ -11,6 +11,25 @@ permissions:
   contents: read
 
 jobs:
+  quality:
+    name: Ruff and Black
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Lint and check formatting
+        run: |
+          python -m pip install '.[dev]'
+          python -m ruff check src tests
+          python -m black --check src tests
+          for script in scripts/*.sh; do bash -n "$script"; done
+
   android:
     name: Android APK and DEX tests (Windows)
     runs-on: windows-2025
@@ -27,8 +46,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install the project
-        run: python -m pip install .
+      - name: Install the project with the oldest supported MCP SDK
+        run: python -m pip install -e . 'mcp==1.30.0'
       - name: Build and sign both demo APKs
         shell: pwsh
         run: ./scripts/build-demo.ps1
@@ -49,13 +68,82 @@ jobs:
       - name: Run the suite with the APK fixtures
         shell: pwsh
         run: |
-          python -c 'from dex_analysis import dex_engine_status; engine = dex_engine_status(); assert engine["status"] == "available", engine'
+          python -c 'from android_apk_mcp.dex_analysis import dex_engine_status; engine = dex_engine_status(); assert engine["status"] == "available", engine'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -v
       - name: Record hosted test scope
         shell: pwsh
         run: |
           'The Windows job builds the Java APK fixtures and runs JADX on real DEX. The two Flutter AOT integration cases are skipped because this job does not provision Flutter or Jadart.' >> $env:GITHUB_STEP_SUMMARY
+
+  integration:
+    name: Java APK, Flutter AOT and MCP integration (Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install fixture SDK components
+        run: sdkmanager --install 'build-tools;36.0.0' 'platforms;android-35' 'platforms;android-36' 'ndk;28.2.13676358'
+      - name: Install the fixture's Flutter SDK
+        run: |
+          flutter_sdk="$RUNNER_TEMP/flutter"
+          git clone --depth 1 --branch 3.44.8 https://github.com/flutter/flutter.git "$flutter_sdk"
+          test "$(git -C "$flutter_sdk" rev-parse HEAD)" = '058e0af2c2b57e369d905a03ac9748b0ebf543c6'
+          "$flutter_sdk/bin/flutter" --version
+          echo "$flutter_sdk/bin" >> "$GITHUB_PATH"
+      - name: Build the signed Java and Flutter APKs
+        run: |
+          bash scripts/build-demo.sh
+          bash scripts/build-flutter-demo.sh
+      - name: Set up the pinned analysis engines
+        run: bash scripts/setup-analysis.sh
+      - name: Run the full suite with both engines
+        run: .venv/bin/python tests/run_integration.py
+      - uses: actions/upload-artifact@v5
+        with:
+          name: android-integration-fixtures
+          path: |
+            demo/out/demo-v1.apk
+            demo/out/demo-v2.apk
+            demo/flutter/out/flutter-arm64.apk
+          if-no-files-found: error
+          retention-days: 2
+
+  macos:
+    name: JADX, Jadart and MCP integration (macOS)
+    needs: integration
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v5
+        with:
+          name: android-integration-fixtures
+          path: demo
+      - name: Set up the pinned analysis engines
+        run: bash scripts/setup-analysis.sh
+      - name: Run the full suite with both engines
+        run: .venv/bin/python tests/run_integration.py
 
   package:
     name: Build and install distributions (Python 3.11)
@@ -108,7 +196,7 @@ jobs:
           PY
       - name: Write release checksums
         working-directory: dist
-        run: sha256sum ./*.whl ./*.tar.gz > SHA256SUMS.txt
+        run: sha256sum --binary ./*.whl ./*.tar.gz > SHA256SUMS.txt
       - uses: actions/upload-artifact@v5
         with:
           name: python-distributions
@@ -118,7 +206,7 @@ jobs:
   release:
     name: Publish tested distributions to GitHub Releases
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
-    needs: [android, package]
+    needs: [quality, android, integration, macos, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -130,9 +218,28 @@ jobs:
           path: dist
       - name: Verify and publish release assets
         working-directory: dist
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS.txt
+          if state="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --json isDraft,isPrerelease \
+              --jq 'if .isDraft or .isPrerelease then "unpublished" else "published" end' 2>/dev/null)"; then
+            if [[ "$state" != "published" ]]; then
+              echo 'The tag already has a draft or prerelease.' >&2
+              exit 1
+            fi
+            assets=(./*.whl ./*.tar.gz)
+            published="$(mktemp -d)"
+            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --dir "$published" --pattern "${assets[0]#./}" --pattern "${assets[1]#./}" --pattern SHA256SUMS.txt
+            (
+              cd "$published"
+              sha256sum --binary "${assets[@]}" | cmp - SHA256SUMS.txt
+            )
+            echo 'The existing release contains verified distributions.'
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" ./*.whl ./*.tar.gz ./SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

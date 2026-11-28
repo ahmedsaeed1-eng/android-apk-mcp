@@ -1,9 +1,25 @@
 # Android APK MCP
 
-[![CI](https://github.com/ahmedsaeed1-eng/android-apk-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ahmedsaeed1-eng/android-apk-mcp/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ahmedsaeed1-eng/android-apk-mcp)](https://github.com/ahmedsaeed1-eng/android-apk-mcp/releases)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB)](pyproject.toml)
-[![MCP](https://img.shields.io/badge/MCP-stdio-804BC3)](https://modelcontextprotocol.io/)
+[![CI](https://github.com/ahmedsaeed1-eng/android-apk-mcp/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/ahmedsaeed1-eng/android-apk-mcp/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ahmedsaeed1-eng/android-apk-mcp?style=flat-square)](https://github.com/ahmedsaeed1-eng/android-apk-mcp/releases)
+[![GitHub stars](https://img.shields.io/github/stars/ahmedsaeed1-eng/android-apk-mcp?style=flat-square&logo=github)](https://github.com/ahmedsaeed1-eng/android-apk-mcp/stargazers)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
+[![MCP stdio](https://img.shields.io/badge/MCP-stdio-7356BF?style=flat-square)](#connect-an-mcp-client)
+
+[![Windows](https://img.shields.io/badge/Platform-Windows-1675C1?style=flat-square)](#windows)
+[![Linux](https://img.shields.io/badge/Platform-Linux-C7921D?style=flat-square&logo=linux&logoColor=white)](#linux-and-macos)
+[![macOS](https://img.shields.io/badge/Platform-macOS-5D6270?style=flat-square&logo=apple&logoColor=white)](#linux-and-macos)
+[![Codex](https://img.shields.io/badge/Client-Codex-4B5464?style=flat-square)](#codex)
+[![Claude Desktop](https://img.shields.io/badge/Client-Claude%20Desktop-C05E38?style=flat-square&logo=claude&logoColor=white)](#claude-desktop)
+
+[![ADB import](https://img.shields.io/badge/Android-ADB%20import-247C56?style=flat-square&logo=android&logoColor=white)](#analyze-an-apk-or-a-device)
+[![Split APKs](https://img.shields.io/badge/APK-split%20sets-247C56?style=flat-square)](#analyze-an-apk-or-a-device)
+[![SHA-256 verification](https://img.shields.io/badge/Integrity-SHA--256-0B7784?style=flat-square)](#analyze-an-apk-or-a-device)
+[![DEX via JADX](https://img.shields.io/badge/DEX-JADX-286B96?style=flat-square)](#optional-analysis-engines)
+[![Flutter AOT via Jadart](https://img.shields.io/badge/Flutter%20AOT-Jadart-096A9E?style=flat-square&logo=flutter&logoColor=white)](#optional-analysis-engines)
+[![JSON reports](https://img.shields.io/badge/Reports-JSON-546581?style=flat-square)](#analysis-output)
+[![Ruff](https://img.shields.io/badge/Lint-Ruff-62479A?style=flat-square&logo=ruff&logoColor=white)](.github/workflows/ci.yml)
+[![Black](https://img.shields.io/badge/Format-Black-343A46?style=flat-square)](.github/workflows/ci.yml)
 
 Android APK MCP is a local library and static analyzer for Android release packages. It archives a base APK and its installed splits, verifies their SHA-256 hashes, and compares versions. The CLI and MCP server can copy APK installation files from an authorized Android device and run JADX and Jadart against them.
 
@@ -18,7 +34,25 @@ python -m pip install .
 android-apk-mcp --help
 ```
 
-For a Windows source checkout, `scripts/setup.ps1` creates a project virtual environment and writes local MCP client configuration. The archive, comparison, and Manifest tools work with Python alone. The optional analysis engines and ADB are described below.
+The setup scripts create a project virtual environment and write local MCP client configuration. The archive, comparison, and manifest tools work with the Python installation above.
+
+### Windows
+
+```powershell
+& .\scripts\setup.ps1
+& .\.venv\Scripts\Activate.ps1
+android-apk-mcp --help
+```
+
+### Linux and macOS
+
+Install Python 3.11+ with the `venv` module and Bash. On Ubuntu, install `python3-venv` if the system Python does not include it.
+
+```bash
+bash scripts/setup.sh
+source .venv/bin/activate
+android-apk-mcp --help
+```
 
 ## Analyze an APK or a device
 
@@ -31,17 +65,33 @@ android-apk-mcp analyze-device org.example.app --serial DEVICE_SERIAL
 
 For direct import, connect the Android device, enable USB debugging, and approve the normal Android prompt. With one connected device, the serial is optional. The import copies the base APK and the splits Android reports as installed for the selected package. Use packages that you own or have permission to analyze.
 
-Use `import`, `list`, `compare`, and `export` to work with archived versions. Set `--library` before the command to choose a storage directory. The environment variable `ANDROID_APK_MCP_LIBRARY` also sets the default. A checkout uses its `data/` directory. An installed command uses a per-user directory.
+Use `import`, `list`, `compare`, and `export` to work with archived versions. Set `--library` before the command or set `ANDROID_APK_MCP_LIBRARY` to choose a storage directory. Editable installs use the checkout's `data/` directory. Wheels and other regular installs use a per-user directory.
 
 ### Optional analysis engines
 
-- **DEX** uses [JADX](https://github.com/skylot/jadx/releases/tag/v1.5.6) and Java 11 or newer. Set `MCP_JADX_JAR` to the absolute path of the release's bundled JAR. A source checkout also detects `.tools/jadx/jadx.jar`.
-- **Flutter AOT** uses [Jadart](https://github.com/IR0NBYTE/Jadart). Install it in the same Python environment or configure `MCP_JADART_EXE` with its absolute executable path. The checked-in Windows installer pins the supported Jadart revision.
+- **DEX** uses [JADX 1.5.6](https://github.com/skylot/jadx/releases/tag/v1.5.6) and Java 11 or newer. Set `MCP_JADX_JAR` to the absolute path of the release's bundled JAR. An editable install also detects `.tools/jadx/jadx.jar` in the checkout.
+- **Flutter AOT** uses [Jadart](https://github.com/IR0NBYTE/Jadart) with its disassembly extra. The setup scripts pin the same [source revision](https://github.com/IR0NBYTE/Jadart/tree/ad51958555a3aea1c65315eaa883f30effccc40a/framework). The server uses Jadart from its Python environment or the absolute executable path in `MCP_JADART_EXE`.
 - **USB import** uses [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools). Put `adb` on PATH.
 
-```powershell
-& .\scripts\setup-analysis.ps1 -JadxJar 'C:\Tools\jadx\lib\jadx-all.jar'
+On Linux and macOS, install Git, curl, and Java, then run:
+
+```bash
+bash scripts/setup-analysis.sh
+.venv/bin/android-apk-mcp engines
 ```
+
+The Bash installer checks the official JADX download against its pinned SHA-256 and verifies the installed Jadart and Capstone runtime. To install one engine, pass `--jadx-only` or `--jadart-only`.
+
+On Windows, download the bundled JAR from the JADX CLI distribution and run:
+
+```powershell
+& .\scripts\setup-analysis.ps1 -JadxJar 'C:\Tools\jadx\lib\jadx-1.5.6-all.jar'
+& .\.venv\Scripts\android-apk-mcp.exe engines
+```
+
+The engines process APK contents on your computer. See [Third-party components](THIRD_PARTY.md) for the projects and pinned sources.
+
+### Analysis output
 
 The analysis directory contains `report.json`, an APK and Manifest inventory, and the local engine outputs. Reports link each input to its archive hash and identify the analysis status. JADX keeps Java and fallback output in separate folders. Jadart can produce approximate Dart from supported Flutter AOT snapshots. Decompiled output is a reconstruction. Runtime behavior and native libraries outside the supported stages are outside the report scope.
 
@@ -49,22 +99,32 @@ The analysis directory contains `report.json`, an APK and Manifest inventory, an
 
 Install the package in the Python environment used by your client. The server uses local stdio and returns structured tool results.
 
+### Codex
+
+Add the server to your Codex configuration. Use the absolute path to `.venv/bin/python` or `.venv\Scripts\python.exe`.
+
 ```toml
 [mcp_servers.android-apk-library]
 command = "/absolute/path/to/python"
 args = ["-m", "android_apk_mcp.cli", "serve"]
 ```
 
+### Claude Desktop
+
+Add the entry under `mcpServers` in the Claude Desktop configuration. An absolute Python path lets the client start the correct environment from the desktop.
+
 ```json
 {
   "mcpServers": {
     "android-apk-library": {
-      "command": "android-apk-mcp-server",
-      "args": []
+      "command": "/absolute/path/to/python",
+      "args": ["-m", "android_apk_mcp.cli", "serve"]
     }
   }
 }
 ```
+
+### Available tools
 
 | Tools | Purpose |
 | --- | --- |
@@ -82,7 +142,12 @@ Place APKs in the library's `inbox/` for MCP imports. An analysis start returns 
 The repository includes an original [Java sample](demo/README.md) with two versions and a [Flutter ARM64 sample](demo/flutter/README.md). They are built using the Android and Flutter SDKs.
 
 ```sh
+python -m pip install -e '.[dev]'
+python -m ruff check src tests
+python -m black --check src tests
 python -m unittest discover -s tests -v
 ```
+
+Ubuntu CI builds the Java and Flutter APKs and runs the full suite with both analysis engines. macOS CI runs the same tests using those fixtures with its own engine installations. Windows CI builds the Java APKs and exercises JADX and the MCP lifecycle. Release checks also install and run the wheel outside the checkout.
 
 See [Contributing](CONTRIBUTING.md), [Changelog](CHANGELOG.md), [Security reporting](SECURITY.md), and [Third-party components](THIRD_PARTY.md).
