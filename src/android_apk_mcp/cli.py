@@ -70,6 +70,27 @@ def run(argv: list[str] | None = None) -> None:
     review.add_argument("release_id")
     review.add_argument("--limit", type=int, default=50)
     review.add_argument("--offset", type=int, default=0)
+    dex = commands.add_parser("decode-dex", help="Decode DEX instructions and normal control flow")
+    dex.add_argument("release_id")
+    dex.add_argument("--split")
+    dex.add_argument("--member", default="classes.dex")
+    dex.add_argument("--class", dest="class_descriptor")
+    dex.add_argument("--method", dest="method_name")
+    dex.add_argument("--signature", dest="method_descriptor")
+    dex.add_argument("--limit", type=int, default=5)
+    dex.add_argument("--instructions", type=int, default=128)
+    native = commands.add_parser(
+        "decode-arm64", help="Decode ARM64 instructions from an ELF library"
+    )
+    native.add_argument("release_id")
+    native.add_argument("member")
+    native.add_argument("--split")
+    native.add_argument("--symbol")
+    native.add_argument("--instructions", type=int, default=256)
+    xml = commands.add_parser("decode-xml", help="Decode a selected Android XML resource")
+    xml.add_argument("release_id")
+    xml.add_argument("member")
+    xml.add_argument("--split")
     report = commands.add_parser("analysis-report", help="Read the latest state of an analysis")
     report.add_argument("analysis_id")
     inputs = commands.add_parser("analysis-inputs", help="List APK analysis inputs and outcomes")
@@ -126,6 +147,9 @@ def run(argv: list[str] | None = None) -> None:
                 "analysis-report",
                 "analysis-inputs",
                 "review-manifest",
+                "decode-dex",
+                "decode-arm64",
+                "decode-xml",
                 "analyses",
             }:
                 analyses = ReleaseAnalysis(store)
@@ -139,6 +163,27 @@ def run(argv: list[str] | None = None) -> None:
                     result = analyses.start(release_id=args.release_id, include_smali=args.smali)
                 elif args.command == "review-manifest":
                     result = analyses.review_manifest(args.release_id, args.limit, args.offset)
+                elif args.command == "decode-dex":
+                    result = analyses.decode_dex(
+                        args.release_id,
+                        split=args.split,
+                        member=args.member,
+                        class_descriptor=args.class_descriptor,
+                        method_name=args.method_name,
+                        method_descriptor=args.method_descriptor,
+                        limit=args.limit,
+                        instruction_limit=args.instructions,
+                    )
+                elif args.command == "decode-arm64":
+                    result = analyses.decode_native(
+                        args.release_id,
+                        args.member,
+                        split=args.split,
+                        symbol=args.symbol,
+                        instruction_limit=args.instructions,
+                    )
+                elif args.command == "decode-xml":
+                    result = analyses.decode_xml(args.release_id, args.member, split=args.split)
                 elif args.command == "analyses":
                     result = analyses.list(args.limit, args.offset)
                 elif args.command == "analysis-inputs":
@@ -166,7 +211,8 @@ def run(argv: list[str] | None = None) -> None:
                 result = store.implementation_brief(args.release_id)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         if (
-            args.command in {"analyze", "analyze-device", "analyze-apks"}
+            args.command
+            in {"analyze", "analyze-device", "analyze-apks", "decode-dex", "decode-arm64"}
             and result["status"] == "failed"
         ):
             parser.exit(1)

@@ -18,12 +18,15 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from .adb_import import export_installed_apks
-from .android_manifest import MAX_MANIFEST_BYTES, inspect_manifest
+from .android_manifest import MAX_MANIFEST_BYTES, decode_resource_xml, inspect_manifest
 from .apk_library import ApkLibrary
 from .dart_analysis import analyze_dart, dart_engine_status
 from .dex_analysis import analyze_dex, dex_engine_status
+from .dex_ir import lift_method
+from .dex_reader import MAX_DEX_BYTES, inspect_dex_code
 from .manifest_review import review_manifests
 from .native_analysis import analyze_native
+from .native_code import inspect_native_code
 from .resource_analysis import analyze_resources
 from .smali_analysis import analyze_smali, smali_engine_status
 
@@ -218,6 +221,103 @@ class ReleaseAnalysis:
     def _update(self, state: dict, **changes) -> None:
         state.update(changes, updated_at=now())
         write_json(self._run_path(state["id"]) / "report.json", state)
+
+    @contextmanager
+    def _archived_member(self, release_id: str, split: str | None, member: str, size_limit: int):
+        release = self.library._load(release_id)
+        part = release["parts"].get(split or "")
+        if part is None or member not in part["entries"]:
+            raise ValueError("The selected APK split does not contain that code member.")
+        digest = part["sha256"]
+        with tempfile.TemporaryDirectory(dir=self.root, prefix="decode-") as directory:
+            local = Path(directory) / "input"
+            try:
+                with self._verified_archive(digest) as (apk, _):
+                    entry = apk.getinfo(member)
+                    if entry.file_size > size_limit:
+                        raise ValueError("The selected member exceeds the reader size limit.")
+                    read = 0
+                    with apk.open(entry) as source, local.open("xb") as stream:
+                        while block := source.read(CHUNK):
+                            read += len(block)
+                            if read > entry.file_size:
+                                raise ValueError("The member size does not match its archive.")
+                            stream.write(block)
+                    if read != entry.file_size:
+                        raise ValueError("The member size does not match its archive.")
+            except (
+                BadZipFile,
+                EOFError,
+                KeyError,
+                lzma.LZMAError,
+                NotImplementedError,
+                RuntimeError,
+                zlib.error,
+            ) as error:
+                raise ValueError("The selected member could not be read.") from error
+            yield local, {
+                "release_id": release_id,
+                "split": split or None,
+                "member": member,
+                "apk_sha256": digest,
+            }
+
+    def decode_dex(
+        self,
+        release_id: str,
+        *,
+        split: str | None = None,
+        member: str = "classes.dex",
+        class_descriptor: str | None = None,
+        method_name: str | None = None,
+        method_descriptor: str | None = None,
+        limit: int = 5,
+        instruction_limit: int = 128,
+    ) -> dict:
+        if not DEX.fullmatch(member):
+            raise ValueError("Choose a root DEX member such as classes.dex or classes2.dex.")
+        with self._archived_member(release_id, split, member, MAX_DEX_BYTES) as (path, source):
+            report = inspect_dex_code(
+                path,
+                limit,
+                class_descriptor=class_descriptor,
+                method_name=method_name,
+                method_descriptor=method_descriptor,
+                instruction_limit=instruction_limit,
+            )
+        for method in report["methods"]:
+            method["register_ir"] = lift_method(method)
+        return {**source, **report}
+
+    def decode_native(
+        self,
+        release_id: str,
+        member: str,
+        *,
+        split: str | None = None,
+        symbol: str | None = None,
+        instruction_limit: int = 256,
+    ) -> dict:
+        if not NATIVE.fullmatch(member):
+            raise ValueError("Choose a packaged native library such as lib/arm64-v8a/libapp.so.")
+        with self._archived_member(release_id, split, member, MAX_INPUT) as (path, source):
+            report = inspect_native_code(path, symbol=symbol, instruction_limit=instruction_limit)
+        return {**source, **report}
+
+    def decode_xml(self, release_id: str, member: str, *, split: str | None = None) -> dict:
+        if member != "AndroidManifest.xml" and not (
+            member.startswith("res/") and member.endswith(".xml")
+        ):
+            raise ValueError("Choose AndroidManifest.xml or an XML member under res/.")
+        with self._archived_member(release_id, split, member, MAX_MANIFEST_BYTES) as (path, source):
+            decoded, unresolved = decode_resource_xml(path.read_bytes())
+        return {
+            **source,
+            "engine": "builtin-android-xml",
+            "status": "partial" if unresolved else "complete",
+            "unresolved_values": unresolved,
+            "xml": decoded.decode("utf-8"),
+        }
 
     def start(
         self,

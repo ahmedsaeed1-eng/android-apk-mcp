@@ -185,6 +185,10 @@ def _sections(
                 "type_id": section.type,
                 "offset": section.offset,
                 "size": section.size,
+                "address": section.address,
+                "flags": section.flags,
+                "link": section.link,
+                "entry_size": section.entry_size,
                 "has_file_data": section.type != SHT_NOBITS,
             }
         )

@@ -149,4 +149,52 @@ def create_server(root: Path) -> FastMCP:
         """List recent analysis jobs with their release IDs and status."""
         return analyses.list(limit, offset)
 
+    @server.tool(annotations=read)
+    def decode_dex_method(
+        release_id: str,
+        class_descriptor: str,
+        method_name: str,
+        method_descriptor: str | None = None,
+        split: str | None = None,
+        member: str = "classes.dex",
+        instruction_limit: int = 128,
+    ) -> dict[str, Any]:
+        """Decode a selected DEX method and its normal control flow with the built-in reader."""
+        return analyses.decode_dex(
+            release_id,
+            split=split,
+            member=member,
+            class_descriptor=class_descriptor,
+            method_name=method_name,
+            method_descriptor=method_descriptor,
+            instruction_limit=instruction_limit,
+        )
+
+    @server.tool(annotations=read)
+    def decode_arm64_function(
+        release_id: str,
+        member: str,
+        symbol: str | None = None,
+        split: str | None = None,
+        instruction_limit: int = 128,
+    ) -> dict[str, Any]:
+        """Decode one function or a bounded executable region of an archived ARM64 ELF."""
+        return analyses.decode_native(
+            release_id,
+            member,
+            split=split,
+            symbol=symbol,
+            instruction_limit=instruction_limit,
+        )
+
+    @server.tool(annotations=read)
+    def decode_android_xml(
+        release_id: str, member: str, split: str | None = None
+    ) -> dict[str, Any]:
+        """Decode an archived Android manifest or compiled XML resource."""
+        result = analyses.decode_xml(release_id, member, split=split)
+        if len(result["xml"].encode("utf-8")) > 1024**2:
+            raise ValueError("Use the local decode-xml command for XML larger than 1 MiB.")
+        return result
+
     return server

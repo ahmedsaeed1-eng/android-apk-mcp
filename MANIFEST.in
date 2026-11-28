@@ -1,4 +1,4 @@
-include CHANGELOG.md CONTRIBUTING.md SECURITY.md THIRD_PARTY.md requirements.txt
+include CHANGELOG.md CONTRIBUTING.md SECURITY.md THIRD_PARTY.md requirements.txt server.json
 recursive-include scripts *.ps1 *.sh
 prune .tools
 prune .venv

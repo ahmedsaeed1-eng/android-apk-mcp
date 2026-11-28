@@ -1,5 +1,7 @@
 # Android APK MCP
 
+<!-- mcp-name: io.github.ahmedsaeed1-eng/android-apk-mcp -->
+
 [![CI](https://github.com/ahmedsaeed1-eng/android-apk-mcp/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/ahmedsaeed1-eng/android-apk-mcp/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ahmedsaeed1-eng/android-apk-mcp?style=flat-square)](https://github.com/ahmedsaeed1-eng/android-apk-mcp/releases)
 [![GitHub stars](https://img.shields.io/github/stars/ahmedsaeed1-eng/android-apk-mcp?style=flat-square&logo=github)](https://github.com/ahmedsaeed1-eng/android-apk-mcp/stargazers)
@@ -101,19 +103,32 @@ The analysis directory contains `report.json`, an inventory, and artifacts tied 
 
 | Input | Output |
 | --- | --- |
+| DEX and ARM64, built in | Dalvik register operations and branch graphs, or ARM64 instructions and register effects |
 | DEX | Reconstructed Java and separate low-level fallback files from JADX |
 | DEX, optional | Smali output from the pinned Apktool release |
 | Flutter AOT | Approximate Dart or verified class structure from Jadart |
-| Compiled Android resources | Decoded manifests, resource tables and resource files by split |
+| Compiled Android resources | Decoded manifests, resource tables and files by split, with a built-in XML fallback |
 | Native libraries | ELF architecture, load segments, sections and shared-library dependencies |
 
 Inspect each stage status to see which inputs were recovered and which hit format, tool, or resource limits. Static reconstruction cannot recover the original source exactly. Native reports describe ELF structure and dependencies.
 
 Per-DEX reports can include a short-class-name signal from a bounded sample. Short names are a heuristic and do not identify the tool that produced them.
 
-### Optional Smali pass
+### Built-in code and XML readers
 
-The Smali pass and review commands below are available in the development checkout.
+Use the release ID from `import` or `list`. These commands run locally with Python and report the SHA-256 of the APK containing the selected member.
+
+```sh
+android-apk-mcp decode-dex RELEASE_ID --class 'Lorg/mcp/demo/MainActivity;' --method onCreate --signature '(Landroid/os/Bundle;)V'
+android-apk-mcp decode-arm64 RELEASE_ID lib/arm64-v8a/libapp.so --instructions 128
+android-apk-mcp decode-xml RELEASE_ID AndroidManifest.xml
+```
+
+Use `--split` for a member in an installed split, `--member` for a different root DEX, or `--symbol` to select an exact ARM64 function. The corresponding MCP tools are `decode_dex_method`, `decode_arm64_function`, and `decode_android_xml`.
+
+The DEX reader supports standard little-endian DEX versions 035–040. Its register pseudocode reports the normal control-flow blocks and leaves unsupported instruction forms visible as bytecode. The ARM64 reader labels an executable-section sample when a function boundary is unavailable. ARM64 coverage counts decoded and unknown instruction words. The XML reader preserves numeric resource references where names are unresolved. JADX supplies resource-table decoding and whole-APK Java output, Apktool supplies optional Smali output, and Jadart supplies Flutter AOT recovery.
+
+### Optional Smali pass
 
 Download the [official Apktool 3.0.3 JAR](https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3), set `MCP_APKTOOL_JAR` to its absolute path, and run:
 
@@ -183,6 +198,8 @@ Add the entry under `mcpServers` in the Claude Desktop configuration. An absolut
 | `check_analysis_engines`, `list_android_devices` | Check local engine and device availability |
 | `start_analysis`, `start_device_analysis`, `get_analysis`, `list_analyses` | Start and track analysis jobs |
 | `list_analysis_inputs` | Page through input provenance and stage results |
+| `decode_dex_method`, `decode_arm64_function` | Read selected instructions with the built-in Dalvik or ARM64 reader |
+| `decode_android_xml` | Decode an archived Android manifest or resource XML |
 | `review_android_manifest` | Review archived application flags and component declarations |
 | `review_source_credentials` | Locate redacted credential candidates in one source file placed in the inbox |
 | `summarize_android_benchmark` | Read metrics from an AndroidX Benchmark JSON export |

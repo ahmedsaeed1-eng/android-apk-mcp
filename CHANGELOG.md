@@ -1,8 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
+### Code and resource analysis
+
+- Add independent DEX instruction decoding, register pseudocode, and normal control-flow graphs.
+- Add a built-in ARM64 instruction reader with ELF symbol selection and explicit coverage.
+- Decode selected Android XML resources and retain per-split XML output when external resource analysis is unavailable.
+- Verify packaged binary resources against decoded artifacts with SHA-256. Record unresolved XML values and unverified path mappings.
+- Expose the built-in readers through both the CLI and MCP.
 - Add an optional pinned Apktool pass for per-split Smali output.
+
+### Review and reporting
+
 - Review debugging, backup, cleartext policy and component exposure from archived manifests.
 - Locate likely hard-coded credentials in a named local source file and return only candidate types and source positions.
 - Report class-name shortening signals from a bounded DEX sample.

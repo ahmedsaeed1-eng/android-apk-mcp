@@ -50,6 +50,7 @@ STRING_POOL = 0x0001
 BINARY_XML = 0x0003
 START_ELEMENT = 0x0102
 END_ELEMENT = 0x0103
+CDATA = 0x0104
 NO_STRING = 0xFFFFFFFF
 
 
@@ -340,7 +341,7 @@ def _binary_name(data: bytes, position: int, strings: _StringPool) -> str:
 
 
 def _binary_attributes(
-    data: bytes, position: int, end: int, strings: _StringPool
+    data: bytes, position: int, end: int, strings: _StringPool, *, preserve_types: bool = False
 ) -> dict[str, str | None]:
     start, width, count = struct.unpack_from("<HHH", data, position + 8)
     if start < 20 or width < 20 or count > MAX_ATTRIBUTES or position + start + width * count > end:
@@ -357,6 +358,10 @@ def _binary_attributes(
             attrs[name] = strings.read(raw)
         elif kind == 0x03:
             attrs[name] = strings.read(value)
+        elif preserve_types and kind == 0x10:
+            attrs[name] = str(value - 2**32 if value >= 2**31 else value)
+        elif preserve_types and kind == 0x11:
+            attrs[name] = f"0x{value:08x}"
         elif kind in {0x10, 0x11}:
             attrs[name] = str(value)
         elif kind == 0x12:
@@ -365,17 +370,20 @@ def _binary_attributes(
             attrs[name] = f"@0x{value:08x}"
         elif kind in {0x02, 0x08}:
             attrs[name] = f"?0x{value:08x}"
+        elif preserve_types:
+            attrs[name] = f"@raw(0x{kind:02x},0x{value:08x})"
         else:
             attrs[name] = None
     return attrs
 
 
-def _inspect_binary_xml(data: bytes) -> dict:
+def _read_binary_xml(
+    data: bytes, collector: _Collector | _ResourceXmlCollector, *, preserve_types: bool = False
+) -> None:
     kind, offset, limit = _chunk(data, 0, len(data))
     if kind != BINARY_XML or limit != len(data):
         raise ValueError("Invalid Android binary XML file bounds")
     strings = None
-    collector = _Collector("axml")
     chunks = 0
     while offset < limit:
         chunks += 1
@@ -395,11 +403,103 @@ def _inspect_binary_xml(data: bytes) -> dict:
                 raise ValueError("Truncated Android binary XML element")
             name = _binary_name(data, extension, strings)
             if kind == START_ELEMENT:
-                collector.start(name, _binary_attributes(data, extension, end, strings))
+                collector.start(
+                    name,
+                    _binary_attributes(
+                        data, extension, end, strings, preserve_types=preserve_types
+                    ),
+                )
             else:
                 collector.end(name)
+        elif kind == CDATA and isinstance(collector, _ResourceXmlCollector):
+            extension = offset + header_size
+            if strings is None or header_size < 16 or extension + 12 > end:
+                raise ValueError("Truncated Android binary XML text")
+            collector.data(strings.read(struct.unpack_from("<I", data, extension)[0]) or "")
         offset = end
+
+
+def _inspect_binary_xml(data: bytes) -> dict:
+    collector = _Collector("axml")
+    _read_binary_xml(data, collector)
     return collector.close()
+
+
+class _ResourceXmlCollector:
+    def __init__(self):
+        self.tree = ET.TreeBuilder()
+        self.path: list[str] = []
+        self.nodes = 0
+        self.estimated_bytes = 0
+        self.unresolved = 0
+
+    def _consume(self, characters: int) -> None:
+        # UTF-8 and escaped XML characters can consume more than one byte.
+        self.estimated_bytes += characters * 6
+        if self.estimated_bytes > MAX_MANIFEST_BYTES:
+            raise ValueError("Decoded resource XML exceeds the size limit")
+
+    def start(self, name: str, attrs: dict[str, str | None]) -> None:
+        if (
+            len(self.path) >= MAX_XML_DEPTH
+            or self.nodes >= MAX_XML_NODES
+            or len(attrs) > MAX_ATTRIBUTES
+            or (self.nodes and not self.path)
+        ):
+            raise ValueError("Resource XML exceeds its structure limits")
+        self._consume(
+            2 * len(name) + 5 + sum(len(key) + len(value or "") + 4 for key, value in attrs.items())
+        )
+        self.unresolved += sum(
+            value is None or value.startswith(("@0x", "?0x", "@raw(")) for value in attrs.values()
+        )
+        self.tree.start(
+            name,
+            {key: value if value is not None else "@raw(null)" for key, value in attrs.items()},
+        )
+        self.nodes += 1
+        self.path.append(name)
+
+    def end(self, name: str) -> None:
+        if not self.path or self.path.pop() != name:
+            raise ValueError("Unbalanced resource XML elements")
+        self.tree.end(name)
+
+    def data(self, text: str) -> None:
+        if self.path:
+            self._consume(len(text))
+            self.tree.data(text)
+        elif text.strip():
+            raise ValueError("Resource XML contains text outside its root")
+
+    def doctype(self, name: str, public_id: str | None, system_id: str | None) -> None:
+        raise ValueError("Resource XML must not contain a DOCTYPE declaration")
+
+    def close(self) -> tuple[bytes, int]:
+        if self.path or not self.nodes:
+            raise ValueError("Resource XML document is incomplete")
+        result = ET.tostring(self.tree.close(), encoding="utf-8", xml_declaration=True)
+        if len(result) > MAX_MANIFEST_BYTES:
+            raise ValueError("Decoded resource XML exceeds the size limit")
+        # Verify generated names and namespace syntax as well as document structure.
+        ET.fromstring(result)
+        return result, self.unresolved
+
+
+def decode_resource_xml(payload: bytes) -> tuple[bytes, int]:
+    """Render bounded XML with explicit unresolved resource references and typed words."""
+    if not payload or len(payload) > MAX_MANIFEST_BYTES:
+        raise ValueError("Resource XML must have between 1 byte and 4 MiB")
+    collector = _ResourceXmlCollector()
+    try:
+        if payload.startswith(b"\x03\x00"):
+            _read_binary_xml(payload, collector, preserve_types=True)
+            return collector.close()
+        parser = ET.XMLParser(target=collector)
+        parser.feed(payload)
+        return parser.close()
+    except (ET.ParseError, LookupError) as exc:
+        raise ValueError("Input is not a readable Android XML resource") from exc
 
 
 def inspect_manifest(payload: bytes) -> dict:

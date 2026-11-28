@@ -87,6 +87,9 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
                             "record_behavior",
                             "implementation_brief",
                             "export_release",
+                            "decode_dex_method",
+                            "decode_arm64_function",
+                            "decode_android_xml",
                         }.issubset(tools)
                     )
                     self.assertEqual((await self.call(session, "list_releases"))["total"], 0)
@@ -122,6 +125,28 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         (before["version_name"], after["version_name"]), ("1.0", "2.0")
                     )
                     self.assertNotEqual(after["id"], before["id"])
+                    decoded = await self.call(
+                        session,
+                        "decode_dex_method",
+                        release_id=after["id"],
+                        class_descriptor="Lorg/mcp/demo/MainActivity;",
+                        method_name="onCreate",
+                        method_descriptor="(Landroid/os/Bundle;)V",
+                    )
+                    self.assertEqual(decoded["engine"], "builtin-dex")
+                    self.assertEqual(decoded["member"], "classes.dex")
+                    self.assertEqual(len(decoded["methods"]), 1)
+                    ir = decoded["methods"][0]["register_ir"]
+                    self.assertGreater(ir["lifted"], 20)
+                    self.assertTrue(any(len(block["successors"]) == 2 for block in ir["blocks"]))
+                    decoded_manifest = await self.call(
+                        session,
+                        "decode_android_xml",
+                        release_id=after["id"],
+                        member="AndroidManifest.xml",
+                    )
+                    self.assertEqual(decoded_manifest["engine"], "builtin-android-xml")
+                    self.assertIn('package="org.mcp.demo"', decoded_manifest["xml"])
                     self.assertEqual(
                         (await self.call(session, "import_release", filenames=["demo-v2.apk"]))[
                             "id"

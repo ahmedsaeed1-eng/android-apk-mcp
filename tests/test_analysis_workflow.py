@@ -98,6 +98,41 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 release = await call(
                     self, session, "import_release", filenames=[FLUTTER.name, feature.name]
                 )
+                native_input = "lib/arm64-v8a/libflutter.so"
+                native_symbol = "InternalFlutterGpu_RenderPass_SetDepthWriteEnable"
+                assembly = await call(
+                    self,
+                    session,
+                    "decode_arm64_function",
+                    release_id=release["id"],
+                    member=native_input,
+                    symbol=native_symbol,
+                    instruction_limit=32,
+                )
+                self.assertEqual(assembly["engine"], "aarch64_reader")
+                self.assertEqual(assembly["member"], native_input)
+                self.assertEqual(assembly["selection"]["symbol"], native_symbol)
+                self.assertGreater(assembly["coverage"]["decoded"], 0)
+                self.assertEqual(
+                    assembly["coverage"]["decoded"] + assembly["coverage"]["unknown"],
+                    len(assembly["instructions"]),
+                )
+                self.assertLessEqual(len(assembly["instructions"]), 32)
+                selected_dex = await call(
+                    self,
+                    session,
+                    "decode_dex_method",
+                    release_id=release["id"],
+                    split="feature",
+                    class_descriptor="Lorg/mcp/demo/MainActivity;",
+                    method_name="onCreate",
+                    method_descriptor="(Landroid/os/Bundle;)V",
+                )
+                self.assertEqual(selected_dex["split"], "feature")
+                self.assertEqual(
+                    selected_dex["apk_sha256"], hashlib.sha256(feature.read_bytes()).hexdigest()
+                )
+                self.assertGreater(selected_dex["methods"][0]["register_ir"]["lifted"], 0)
                 job = await call(self, session, "start_analysis", release_id=release["id"])
                 self.assertEqual(job["status"], "queued")
                 report = await call(self, session, "get_analysis", analysis_id=job["id"])

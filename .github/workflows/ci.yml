@@ -162,6 +162,17 @@ jobs:
           cache: pip
       - name: Build distributions
         run: |
+          python - <<'PY'
+          import json
+          import runpy
+          from pathlib import Path
+
+          version = runpy.run_path("src/android_apk_mcp/__init__.py")["__version__"]
+          server = json.loads(Path("server.json").read_text(encoding="utf-8"))
+          assert server["version"] == version == server["packages"][0]["version"]
+          marker = f'<!-- mcp-name: {server["name"]} -->'
+          assert marker in Path("README.md").read_text(encoding="utf-8")
+          PY
           python -m pip install build twine
           python -m build
           python -m twine check --strict dist/*
@@ -173,6 +184,9 @@ jobs:
           python -c 'import os; from importlib.metadata import version; assert os.environ["GITHUB_REF_TYPE"] != "tag" or os.environ["GITHUB_REF_NAME"] == "v" + version("android-apk-mcp"), "Tag and package version differ"'
           export ANDROID_APK_MCP_LIBRARY="$RUNNER_TEMP/apk-smoke-library"
           android-apk-mcp list
+          android-apk-mcp decode-dex --help
+          android-apk-mcp decode-arm64 --help
+          android-apk-mcp decode-xml --help
           python - <<'PY'
           import asyncio
           import os
@@ -194,6 +208,7 @@ jobs:
                       assert {
                           "import_release", "start_device_analysis", "get_analysis",
                           "list_analysis_inputs", "summarize_android_benchmark",
+                          "decode_dex_method", "decode_arm64_function", "decode_android_xml",
                       } <= names
                       result = await session.call_tool("list_releases", {})
                       assert not result.isError and result.structuredContent["total"] == 0
@@ -249,3 +264,120 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" ./*.whl ./*.tar.gz ./SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+
+  publish-pypi:
+    name: Publish verified packages to PyPI
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/project/android-apk-mcp/
+    steps:
+      - name: Retrieve the public GitHub release packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir release \
+            --pattern '*.whl' --pattern '*.tar.gz' --pattern SHA256SUMS.txt
+          cd release
+          sha256sum --check --strict SHA256SUMS.txt
+          mkdir ../dist
+          cp -- ./*.whl ./*.tar.gz ../dist/
+      - name: Publish via PyPI Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+      - name: Verify public PyPI package digests and MCP ownership marker
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import time
+          from pathlib import Path
+          from urllib.error import URLError
+          from urllib.request import urlopen
+
+          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          url = f"https://pypi.org/pypi/android-apk-mcp/{version}/json"
+          expected = {
+              file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+              for file in Path("dist").iterdir()
+          }
+          for attempt in range(8):
+              try:
+                  with urlopen(url, timeout=15) as response:
+                      project = json.load(response)
+              except URLError:
+                  project = None
+              if project is not None:
+                  files = {file["filename"]: file["digests"]["sha256"] for file in project["urls"]}
+                  if files == expected:
+                      marker = "<!-- mcp-name: io.github.ahmedsaeed1-eng/android-apk-mcp -->"
+                      assert marker in project["info"]["description"], "Missing MCP ownership marker"
+                      print(f"Verified PyPI version {version}")
+                      break
+              if attempt < 7:
+                  time.sleep(5)
+          else:
+              raise SystemExit("Public PyPI files do not match the tested GitHub release")
+          PY
+
+  publish-mcp:
+    name: Publish to the official MCP Registry
+    needs: publish-pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install and verify the official MCP publisher
+        run: |
+          publisher="$RUNNER_TEMP/mcp-publisher.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --proto '=https' --proto-redir '=https' \
+            https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz \
+            --output "$publisher"
+          echo "ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59  $publisher" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/mcp-tools"
+          tar -xzf "$publisher" -C "$RUNNER_TEMP/mcp-tools" mcp-publisher
+          echo "$RUNNER_TEMP/mcp-tools" >> "$GITHUB_PATH"
+      - name: Validate and publish the MCP server
+        run: |
+          mcp-publisher validate server.json
+          registry="https://registry.modelcontextprotocol.io/v0.1/servers/io.github.ahmedsaeed1-eng%2Fandroid-apk-mcp/versions/${GITHUB_REF_NAME#v}"
+          response="$RUNNER_TEMP/mcp-server-response.json"
+          status="$(curl --silent --show-error --output "$response" --write-out '%{http_code}' "$registry")"
+          case "$status" in
+            200) ;;
+            404)
+              mcp-publisher login github-oidc
+              mcp-publisher publish server.json
+              curl --fail --silent --show-error --retry 5 --retry-all-errors --output "$response" "$registry"
+              ;;
+            *)
+              echo "Could not verify existing MCP Registry version (HTTP $status)" >&2
+              exit 1
+              ;;
+          esac
+          python - "$response" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          actual = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["server"]
+          expected = json.loads(Path("server.json").read_text(encoding="utf-8"))
+          assert actual["name"] == expected["name"]
+          assert actual["version"] == expected["version"]
+          for key in ("registryType", "identifier", "version", "transport", "packageArguments"):
+              assert actual["packages"][0][key] == expected["packages"][0][key], key
+          print(f'Verified MCP Registry entry {actual["name"]} {actual["version"]}')
+          PY
