@@ -28,6 +28,8 @@
 
 Android APK MCP archives, compares, and analyzes Android releases locally. The CLI and MCP server can copy a base APK and every installed split for a selected package from an authorized Android device. The analysis recovers supported DEX and Flutter AOT output, decodes compiled Android resources, and inventories native ELF libraries.
 
+Use this tool only for apps you own or have explicit permission to analyze.
+
 ## Install
 
 Requires Python 3.11+. Install the package from this repository or use the wheel from [GitHub Releases](https://github.com/ahmedsaeed1-eng/android-apk-mcp/releases).
@@ -159,6 +161,37 @@ android-apk-mcp runtime-report benchmarkData.json
 
 The summary includes metric ranges and medians from recorded runs. You can also put the JSON in the local inbox and use `summarize_android_benchmark` through MCP.
 
+## Build a static project inventory
+
+Import the base APK and every split for the release, then pass the returned release ID:
+
+```sh
+android-apk-mcp import base.apk split_config.arm64_v8a.apk
+android-apk-mcp decompile RELEASE_ID
+```
+
+The MCP tool `decompile` takes the same release ID. Both entry points keep the project
+on the local machine. The default destination is `<library>/projects/<release-id>/`.
+The CLI accepts `--out DIRECTORY` to select the parent directory.
+
+The project contains split-specific manifests and a merged view of their declarations,
+decoded resource XML, copied binary resources and assets, and local native libraries
+with bounded ELF metadata. The file names on disk are generated. `index.json` maps
+them to the original APK member names and records DEX class, method, and field definitions.
+`integrity.json` hashes the emitted files and the two reports. A repeat request verifies
+the existing directory before reusing it. If it was edited, use a different output directory.
+
+`coverage.json` reports item counts and outstanding stages. This inventory uses built-in
+readers only. Java, Smali, DEX IR, ARSC table decoding, framework extraction, signing
+analysis, and cross-references remain outside this command's current coverage. Use the
+existing analysis commands above for their supported engine output.
+
+The project builder limits each copied member to 128 MiB, with a 384 MiB or 8,192-file
+artifact budget, a 128 MiB index budget, and a five-minute run deadline. XML and DEX
+readers apply tighter operation-specific limits. Entries beyond a member or artifact
+limit are recorded with an explicit reason. A fatal input or project-wide limit aborts
+publication. Keep the output under a directory you control.
+
 ## Connect an MCP client
 
 Install the package in the Python environment used by your client. The server uses local stdio and returns structured tool results.
@@ -197,6 +230,7 @@ Add the entry under `mcpServers` in the Claude Desktop configuration. An absolut
 | `compare_releases` | Compare APK hashes, permissions, components, splits and entry metadata |
 | `check_analysis_engines`, `list_android_devices` | Check local engine and device availability |
 | `start_analysis`, `start_device_analysis`, `get_analysis`, `list_analyses` | Start and track analysis jobs |
+| `decompile` | Create or verify a local static project inventory for an archived release |
 | `list_analysis_inputs` | Page through input provenance and stage results |
 | `decode_dex_method`, `decode_arm64_function` | Read selected instructions with the built-in Dalvik or ARM64 reader |
 | `decode_android_xml` | Decode an archived Android manifest or resource XML |

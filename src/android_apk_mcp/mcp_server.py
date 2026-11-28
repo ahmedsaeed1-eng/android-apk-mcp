@@ -107,6 +107,13 @@ def create_server(root: Path) -> FastMCP:
         """Start local static analysis of an archived release. Poll get_analysis with the returned ID."""
         return analyses.start(release_id=release_id, include_smali=include_smali, background=True)
 
+    @server.tool(annotations=write)
+    def decompile(release_id: str) -> dict[str, Any]:
+        """Create a static project bundle in the library from an owned or authorized archived release."""
+        from .project_decompile import decompile_release
+
+        return decompile_release(library, release_id)
+
     @server.tool(
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
     )

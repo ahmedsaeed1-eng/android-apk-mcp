@@ -11,6 +11,7 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 from zipfile import BadZipFile, ZipFile
 
 from .android_manifest import inspect_manifest
@@ -27,12 +28,16 @@ RELEASE_ID = re.compile(r"[0-9a-f]{64}")
 
 
 def _check_zip_directory(path: Path) -> None:
+    with path.open("rb") as archive:
+        _check_zip_stream(archive)
+
+
+def _check_zip_stream(archive: BinaryIO) -> None:
     # Limit central-directory allocation before ZipFile reads it.
     eocd = struct.Struct("<4s4H2IH")
-    with path.open("rb") as archive:
-        archive_size = archive.seek(0, os.SEEK_END)
-        archive.seek(max(0, archive_size - (65_535 + eocd.size + 20)))
-        tail = archive.read()
+    archive_size = archive.seek(0, os.SEEK_END)
+    archive.seek(max(0, archive_size - (65_535 + eocd.size + 20)))
+    tail = archive.read()
     index = tail.rfind(b"PK\x05\x06")
     if index < 0 or index + eocd.size > len(tail):
         raise ValueError("APK ZIP directory is missing.")

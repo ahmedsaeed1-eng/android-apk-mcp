@@ -40,7 +40,9 @@ def run(argv: list[str] | None = None) -> None:
     if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
-        prog="android-apk-mcp", description="Local Android APK analysis and MCP tools"
+        prog="android-apk-mcp",
+        description="Local Android APK analysis and MCP tools",
+        epilog="Use these tools with APKs you own or have permission to analyze.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
@@ -66,6 +68,13 @@ def run(argv: list[str] | None = None) -> None:
     scan = commands.add_parser("analyze", help="Analyze an archived release")
     scan.add_argument("release_id")
     scan.add_argument("--smali", action="store_true", help="Also decode DEX to Smali")
+    decompile = commands.add_parser(
+        "decompile", help="Create a static project bundle from an archived release"
+    )
+    decompile.add_argument("release_id")
+    decompile.add_argument(
+        "--out", type=Path, help="Output directory (defaults to a directory in the library)"
+    )
     review = commands.add_parser("review-manifest", help="Review declared Android settings")
     review.add_argument("release_id")
     review.add_argument("--limit", type=int, default=50)
@@ -140,7 +149,12 @@ def run(argv: list[str] | None = None) -> None:
             result = scan_source(args.file.expanduser())
         else:
             store = ApkLibrary(args.library)
-            if args.command in {
+            if args.command == "decompile":
+                from .project_decompile import decompile_release
+
+                out = args.out.expanduser() if args.out is not None else None
+                result = decompile_release(store, args.release_id, out=out)
+            elif args.command in {
                 "analyze",
                 "analyze-device",
                 "analyze-apks",
