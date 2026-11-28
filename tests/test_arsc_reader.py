@@ -7,10 +7,7 @@ from zipfile import ZipFile
 
 from android_apk_mcp.arsc_reader import inspect_arsc
 
-FLUTTER_FIXTURE = (
-    Path(__file__).resolve().parents[1]
-    / "demo/flutter/build/app/outputs/flutter-apk/app-release.apk"
-)
+FLUTTER_FIXTURE = Path(__file__).resolve().parents[1] / "demo/flutter/out/flutter-arm64.apk"
 PRIVATE_VALUE = "fixture-resource-value-excluded-from-inventory"
 
 

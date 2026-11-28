@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Run the compiled resource table test against the Flutter APK shared with macOS by the Ubuntu build.
+
 ## 0.4.0
 
 ### Static project inventory
