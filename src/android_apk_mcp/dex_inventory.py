@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
+from typing import NamedTuple
 
 from .dex_reader import MAX_DEX_BYTES, VERSIONS, DexError, _Dex
 
@@ -16,6 +17,27 @@ SCAN_SECONDS = 3
 
 class _ScanLimit(DexError):
     """A definition scan reached its local time or work limit."""
+
+
+class _Definition(NamedTuple):
+    kind: str
+    owner: int
+    signature: int = 0
+    name: int = 0
+    access_flags: int = 0
+    code_offset: int = 0
+
+
+def _input_issue(data: bytes) -> str | None:
+    if len(data) > MAX_DEX_BYTES:
+        return "dex_size_limit"
+    if len(data) < 8 or data[:4] != b"dex\n" or data[7] != 0:
+        return "malformed_dex"
+    if data[4:7].decode("ascii", errors="replace") not in VERSIONS:
+        return "unsupported_dex_version"
+    if data[40:44] == b"\x12\x34\x56\x78":
+        return "unsupported_dex_byte_order"
+    return None
 
 
 def _classes(dex: _Dex, deadline: float) -> list[tuple[int, int]]:
@@ -40,12 +62,12 @@ def _classes(dex: _Dex, deadline: float) -> list[tuple[int, int]]:
 
 def _definitions(
     dex: _Dex, classes: list[tuple[int, int]], deadline: float
-) -> Iterator[tuple[str, int, int, int]]:
+) -> Iterator[_Definition]:
     checked = 0
     for type_index, offset in classes:
         if time.monotonic() >= deadline:
             raise _ScanLimit("definition_scan_time_limit")
-        yield "class", type_index, 0, 0
+        yield _Definition("class", type_index)
         if not offset:
             continue
         counts = []
@@ -66,9 +88,10 @@ def _definitions(
                         raise _ScanLimit("definition_scan_time_limit")
                     checked += 1
                     delta, offset = dex.uleb(offset)
-                    _, offset = dex.uleb(offset)  # access_flags
+                    flags, offset = dex.uleb(offset)
+                    code_offset = 0
                     if kind == "method":
-                        _, offset = dex.uleb(offset)  # code_off
+                        code_offset, offset = dex.uleb(offset)
                     member_index += delta
                     if member_index in seen:
                         raise DexError("DEX repeats a member definition.")
@@ -78,7 +101,25 @@ def _definitions(
                         raise DexError("DEX member owner does not match the class definition.")
                     dex.item("types" if kind == "field" else "protos", signature)
                     dex.item("strings", name)
-                    yield kind, type_index, signature, name
+                    yield _Definition(kind, type_index, signature, name, flags, code_offset)
+
+
+def _identifier(dex: _Dex, definition: _Definition, class_name: str | None) -> str:
+    if definition.kind == "class":
+        identifier = dex.type_name(definition.owner)
+        if not identifier.startswith("L") or not identifier.endswith(";"):
+            raise DexError("Invalid DEX class descriptor.")
+    elif definition.kind == "field":
+        identifier = (
+            f"{class_name}->{dex.name(definition.name)}:{dex.type_name(definition.signature)}"
+        )
+    else:
+        identifier = (
+            f"{class_name}->{dex.name(definition.name)}{dex.descriptor(definition.signature)}"
+        )
+    if any(ord(char) < 32 for char in identifier):
+        raise DexError("Invalid control character in a DEX identifier.")
+    return identifier
 
 
 def inventory_dex(data: bytes, *, max_items: int) -> dict:
@@ -93,14 +134,8 @@ def inventory_dex(data: bytes, *, max_items: int) -> dict:
         "total_fields": None,
         "complete": False,
     }
-    if len(data) > MAX_DEX_BYTES:
-        return {**report, "reason": "dex_size_limit"}
-    if len(data) < 8 or data[:4] != b"dex\n" or data[7] != 0:
-        return {**report, "reason": "malformed_dex"}
-    if data[4:7].decode("ascii", errors="replace") not in VERSIONS:
-        return {**report, "reason": "unsupported_dex_version"}
-    if data[40:44] == b"\x12\x34\x56\x78":
-        return {**report, "reason": "unsupported_dex_byte_order"}
+    if reason := _input_issue(data):
+        return {**report, "reason": reason}
 
     deadline = time.monotonic() + SCAN_SECONDS
     field_count = method_count = output_bytes = 0
@@ -113,7 +148,8 @@ def inventory_dex(data: bytes, *, max_items: int) -> dict:
         dex.tables["fields"] = dex.table(80, 8)
         classes = _classes(dex, deadline)
         report["total_classes"] = len(classes)
-        for kind, owner, signature, name in _definitions(dex, classes, deadline):
+        for definition in _definitions(dex, classes, deadline):
+            kind = definition.kind
             method_count += kind == "method"
             field_count += kind == "field"
             if len(items) >= limit:
@@ -123,19 +159,11 @@ def inventory_dex(data: bytes, *, max_items: int) -> dict:
             try:
                 if kind == "class":
                     class_name = None
-                    candidate = dex.type_name(owner)
-                    if not candidate.startswith("L") or not candidate.endswith(";"):
-                        raise DexError("Invalid DEX class descriptor.")
-                    class_name = candidate
-                    identifier = candidate
-                elif class_name is None:
+                if kind != "class" and class_name is None:
                     continue
-                elif kind == "field":
-                    identifier = f"{class_name}->{dex.name(name)}:{dex.type_name(signature)}"
-                else:
-                    identifier = f"{class_name}->{dex.name(name)}{dex.descriptor(signature)}"
-                if any(ord(char) < 32 for char in identifier):
-                    raise DexError("Invalid control character in a DEX identifier.")
+                identifier = _identifier(dex, definition, class_name)
+                if kind == "class":
+                    class_name = identifier
             except DexError:
                 invalid_identifier = True
                 continue
