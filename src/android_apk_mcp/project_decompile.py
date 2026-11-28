@@ -20,13 +20,20 @@ from .dex_reader import MAX_DEX_BYTES
 from .native_analysis import MAX_ARTIFACT_BYTES, ElfError, _read_elf
 from .release_analysis import DEX, NATIVE
 
-SCHEMA = "android-apk-mcp/project-1"
+SCHEMA = "android-apk-mcp/project-2"
+DEFAULT_PROJECTS = "projects-v2"
 MAX_FILES = 8_192
 MAX_BYTES = 384 * 1024**2
 MAX_MEMBER_BYTES = 128 * 1024**2
 MAX_INDEX_BYTES = 128 * 1024**2
 MAX_DEX_ITEMS = 50_000
 MAX_DEX_PARSE_BYTES = 256 * 1024**2
+MAX_IR_METHODS = 4_096
+MAX_IR_INSTRUCTIONS = 80_000
+MAX_ARSC_PARSE_BYTES = 192 * 1024**2
+MAX_RESOURCE_ENTRIES = 25_000
+MAX_COVERAGE_BYTES = 64 * 1024
+MAX_INTEGRITY_BYTES = 4 * 1024**2
 TIME_LIMIT = 300
 
 LINK_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
@@ -148,6 +155,15 @@ class _Project:
         self.artifact_bytes = 0
         self.indexed_dex = 0
         self.dex_bytes = 0
+        self.ir_methods = 0
+        self.ir_instructions = 0
+        self.arsc_bytes = 0
+        self.resource_entries = 0
+        self.method_statuses = Counter()
+        self.resource_table_statuses = Counter()
+        self.dex_statuses = Counter()
+        self.dex_known_totals = Counter()
+        self.dex_unknown_inputs = Counter()
         self.manifests = []
 
     def row(self, row: dict) -> None:
@@ -169,6 +185,18 @@ class _Project:
         self.index.write(encoded)
         self.counts[row["kind"]] += 1
         self.statuses[row["status"]] += 1
+        if row["kind"] == "method":
+            self.method_statuses[row["status"]] += 1
+        elif row["kind"] == "resource" and row["member"] == "resources.arsc":
+            self.resource_table_statuses[row["status"]] += 1
+        elif row["kind"] == "dex":
+            self.dex_statuses[row["status"]] += 1
+            for kind in ("classes", "methods", "fields"):
+                total = row.get(f"total_{kind}")
+                if total is None:
+                    self.dex_unknown_inputs[kind] += 1
+                else:
+                    self.dex_known_totals[kind] += total
 
     def reserve(self, path: str, size: int) -> Path | None:
         if len(self.artifacts) >= MAX_FILES or self.artifact_bytes + size > MAX_BYTES:
@@ -314,7 +342,49 @@ def _xml(project: _Project, archive: ZipFile, member, row: dict, group: str, num
     }
 
 
-def _dex(project: _Project, archive: ZipFile, member, row: dict) -> dict:
+def _method_artifacts(
+    project: _Project, payload: bytes, definitions: list[dict], group: str, number: int
+) -> tuple[dict[str, dict], str]:
+    from .dex_batch_ir import iter_dex_ir
+
+    method_count = sum(item["kind"] == "method" for item in definitions)
+    remaining = min(MAX_IR_METHODS - project.ir_methods, method_count)
+    instructions = MAX_IR_INSTRUCTIONS - project.ir_instructions
+    if remaining <= 0 or instructions <= 0:
+        return {}, "project_ir_budget"
+    results = {}
+    reason = "code_definition_unavailable"
+    for item in iter_dex_ir(
+        payload, max_methods=remaining, max_instructions=instructions, deadline=project.deadline
+    ):
+        _deadline(project.deadline)
+        identifier = item["identifier"]
+        if identifier is None:
+            reason = item.get("reason") or reason
+            break
+        project.ir_methods += 1
+        project.ir_instructions += item["instruction_count"]
+        status = item["status"]
+        outcome = {"engine": "builtin-dex-ir", "ir_status": status}
+        if item.get("reason"):
+            outcome["reason"] = item["reason"]
+        if item["ir"] is not None:
+            path = f"dex_ir/{group}/{number:06d}/{project.ir_methods:05d}.json"
+            if project.save(path, _json(item) + b"\n"):
+                outcome.update(status="ir_only", path=path)
+            else:
+                outcome.update(status="skipped_by_limit", reason="artifact_budget")
+        elif status == "no_code" and item.get("reason") in {"abstract_method", "native_method"}:
+            outcome["status"] = "no_body"
+        elif status == "skipped":
+            outcome["status"] = "skipped_by_limit"
+        else:
+            outcome["status"] = "failed"
+        results[identifier] = outcome
+    return results, reason
+
+
+def _dex(project: _Project, archive: ZipFile, member, row: dict, group: str, number: int) -> dict:
     from .dex_inventory import inventory_dex
 
     if (
@@ -327,23 +397,100 @@ def _dex(project: _Project, archive: ZipFile, member, row: dict) -> dict:
     project.dex_bytes += len(payload)
     digest = hashlib.sha256(payload).hexdigest()
     inventory = inventory_dex(payload, max_items=min(10_000, MAX_DEX_ITEMS - project.indexed_dex))
-    for entry in inventory["items"]:
+    definitions = inventory["items"]
+    outcomes, missing_reason = _method_artifacts(project, payload, definitions, group, number)
+    for entry in definitions:
+        outcome = {"engine": "builtin-dex", "status": "inventory_only"}
+        if entry["kind"] == "method":
+            outcome = outcomes.get(entry["identifier"])
+            if outcome is None:
+                limited = any(word in missing_reason for word in ("limit", "budget"))
+                outcome = {
+                    "engine": "builtin-dex-ir",
+                    "status": "skipped_by_limit" if limited else "failed",
+                    "reason": missing_reason,
+                }
         project.row(
             {
                 **row,
                 **entry,
-                "engine": "builtin-dex",
-                "status": "inventory_only",
+                **outcome,
                 "input_sha256": digest,
             }
         )
-    project.indexed_dex += len(inventory["items"])
+    project.indexed_dex += len(definitions)
+    status = "inventory_only" if inventory["complete"] else "partial"
+    if not definitions and not inventory["complete"]:
+        status = "skipped_by_limit" if "limit" in (inventory.get("reason") or "") else "failed"
     return {
         "engine": "builtin-dex",
-        "status": "inventory_only" if inventory["complete"] else "partial",
+        "status": status,
         "input_sha256": digest,
         **{key: value for key, value in inventory.items() if key.startswith("total_")},
         **({"reason": inventory["reason"]} if inventory.get("reason") else {}),
+    }
+
+
+def _arsc(project: _Project, target: Path, row: dict, raw_path: str) -> dict:
+    from .arsc_reader import MAX_ARSC_BYTES, inspect_arsc
+
+    size = row["input_bytes"]
+    if size > MAX_ARSC_BYTES or project.arsc_bytes + size > MAX_ARSC_PARSE_BYTES:
+        return {"status": "skipped_by_limit", "reason": "arsc_input_budget"}
+    project.arsc_bytes += size
+    with target.open("rb") as stream:
+        payload = stream.read(size + 1)
+    if len(payload) != size:
+        return {"status": "failed", "reason": "staged_arsc_size_mismatch"}
+    report = inspect_arsc(payload)
+    entries = report["resources"]
+    remaining = MAX_RESOURCE_ENTRIES - project.resource_entries
+    indexed = entries[:remaining]
+    table = {
+        **report,
+        "resources": indexed,
+        "indexed_definitions": len(indexed),
+        "engine": "builtin-arsc",
+    }
+    if len(indexed) < len(entries):
+        table.update(status="partial", reason="project_resource_index_budget")
+    meta = raw_path.removesuffix(".arsc") + ".table.json"
+    metadata_saved = project.save(meta, _json(table) + b"\n")
+    for entry in indexed:
+        project.row(
+            {
+                **row,
+                "kind": "resource_entry",
+                "identifier": entry["identifier"],
+                "resource_id": entry["resource_id"],
+                "qualified_name": entry["qualified_name"],
+                "configuration": entry["configuration"],
+                "engine": "builtin-arsc",
+                "status": "decoded" if metadata_saved else "inventory_only",
+                "path": meta if metadata_saved else None,
+                "input_sha256": project.artifacts[raw_path]["sha256"],
+            }
+        )
+    project.resource_entries += len(indexed)
+    result = {
+        "engine": "builtin-arsc",
+        "status": "decoded" if table["status"] == "complete" else table["status"],
+        "resource_counts": table["counts"],
+        "indexed_definitions": len(indexed),
+    }
+    if table.get("reason"):
+        result["reason"] = table["reason"]
+    if metadata_saved:
+        return {
+            **result,
+            "metadata_path": meta,
+            "metadata_sha256": project.artifacts[meta]["sha256"],
+        }
+    return {
+        **result,
+        "status": "partial" if result["status"] == "decoded" else result["status"],
+        "metadata_status": "skipped_by_limit",
+        "reason": result.get("reason", "artifact_budget"),
     }
 
 
@@ -356,7 +503,7 @@ def _materialize(project: _Project, archive: ZipFile, member, row: dict, group: 
     if kind == "manifest" or (kind == "resource" and name.endswith(".xml")):
         return _xml(project, archive, member, row, group, number)
     if kind == "dex":
-        return _dex(project, archive, member, row)
+        return _dex(project, archive, member, row, group, number)
     if member.file_size > MAX_MEMBER_BYTES:
         return {"status": "skipped_by_limit", "reason": "member_size_limit"}
     if kind == "native":
@@ -372,7 +519,7 @@ def _materialize(project: _Project, archive: ZipFile, member, row: dict, group: 
         return {"status": "skipped_by_limit", "reason": "artifact_budget"}
     result = {"status": "copied", "path": path, "media_type": media}
     if name == "resources.arsc":
-        result.update(status="partial", reason="compiled_table_preserved")
+        return {**result, **_arsc(project, target, row, path)}
     if kind == "native":
         result.update(status="partial", reason="native_library_preserved")
         try:
@@ -431,11 +578,19 @@ def _build(project: _Project, library: ApkLibrary, release: dict) -> dict:
         "phase": "static_inventory",
         "item_counts": dict(project.counts),
         "status_counts": dict(project.statuses),
+        "method_status_counts": dict(project.method_statuses),
+        "dex_status_counts": dict(project.dex_statuses),
+        "dex_definitions": {
+            "known_totals": dict(project.dex_known_totals),
+            "inputs_with_unknown_totals": dict(project.dex_unknown_inputs),
+        },
+        "resource_table_status_counts": dict(project.resource_table_statuses),
+        "ir_instruction_records": project.ir_instructions,
         "pending_stages": [
             "java",
             "smali",
-            "dex_ir",
-            "resource_table_decode",
+            "dex_exception_control_flow",
+            "resource_value_resolution",
             "frameworks",
             "signing",
             "cross_references",
@@ -461,6 +616,7 @@ def _load_cache(root: Path, release_id: str, at: float) -> dict:
         )
 
     manifest = root / "integrity.json"
+    coverage_path = root / "coverage.json"
     try:
         if _linked(root.lstat()) or not root.is_dir():
             raise invalid()
@@ -468,18 +624,25 @@ def _load_cache(root: Path, release_id: str, at: float) -> dict:
         if (
             _linked(metadata)
             or not stat.S_ISREG(metadata.st_mode)
-            or metadata.st_size > 4 * 1024**2
+            or metadata.st_size > MAX_INTEGRITY_BYTES
         ):
             raise invalid()
-        document = json.loads(manifest.read_bytes())
-        if document["schema"] != SCHEMA or document["release_id"] != release_id:
+        with manifest.open("rb") as stream:
+            metadata_bytes = stream.read(MAX_INTEGRITY_BYTES + 1)
+        if len(metadata_bytes) != metadata.st_size:
             raise invalid()
+        document = json.loads(metadata_bytes)
+        if document["release_id"] != release_id:
+            raise invalid()
+        if document["schema"] != SCHEMA:
+            raise ValueError("Existing project uses another schema. Choose a new output directory.")
         expected = document["files"]
         if not isinstance(expected, dict) or not 2 <= len(expected) <= MAX_FILES + 2:
             raise invalid()
         seen = set()
         total = 0
         directories = 0
+        coverage_bytes = None
         pending = [root]
         while pending:
             directory = pending.pop()
@@ -504,19 +667,26 @@ def _load_cache(root: Path, release_id: str, at: float) -> dict:
                 if (
                     not isinstance(record, dict)
                     or source.st_size != record["bytes"]
-                    or total > MAX_BYTES + MAX_INDEX_BYTES + 64 * 1024
+                    or total > MAX_BYTES + MAX_INDEX_BYTES + MAX_COVERAGE_BYTES
                 ):
                     raise invalid()
                 with path.open("rb") as stream:
-                    if _sha256(stream, at, source.st_size) != record["sha256"]:
-                        raise invalid()
+                    if path == coverage_path:
+                        coverage_bytes = stream.read(MAX_COVERAGE_BYTES + 1)
+                        if (
+                            len(coverage_bytes) != source.st_size
+                            or len(coverage_bytes) > MAX_COVERAGE_BYTES
+                        ):
+                            raise invalid()
+                        digest = hashlib.sha256(coverage_bytes).hexdigest()
+                    else:
+                        digest = _sha256(stream, at, source.st_size)
+                if digest != record["sha256"]:
+                    raise invalid()
                 seen.add(name)
-        if seen != set(expected) or not {"coverage.json", "index.json"} <= seen:
+        if seen != set(expected) or "index.json" not in seen or coverage_bytes is None:
             raise invalid()
-        coverage_path = root / "coverage.json"
-        if coverage_path.stat().st_size > 64 * 1024:
-            raise invalid()
-        coverage = json.loads(coverage_path.read_bytes())
+        coverage = json.loads(coverage_bytes)
         if coverage["schema"] != SCHEMA or coverage["release_id"] != release_id:
             raise invalid()
         return coverage
@@ -537,7 +707,7 @@ def decompile_release(library: ApkLibrary, release_id: str, *, out: Path | None 
     if not RELEASE_ID.fullmatch(release_id) or release["id"] != release_id:
         raise ValueError("Release ID does not match its archive record.")
     at = time.monotonic() + TIME_LIMIT
-    output = (out if out is not None else library.root / "projects").absolute()
+    output = (out if out is not None else library.root / DEFAULT_PROJECTS).absolute()
     if output != output.resolve() or any(
         os.path.lexists(parent) and _linked(parent.lstat()) for parent in (output, *output.parents)
     ):
@@ -545,6 +715,9 @@ def decompile_release(library: ApkLibrary, release_id: str, *, out: Path | None 
     output.mkdir(parents=True, exist_ok=True)
     target = output / release_id
     if os.path.lexists(target):
+        for part in release["parts"].values():
+            with _archive(library, part["sha256"], at):
+                pass
         coverage = _load_cache(target, release_id, at)
         return {**coverage, "directory": str(target), "cache_hit": True}
     with tempfile.TemporaryDirectory(prefix=".work-", dir=output) as temporary:

@@ -1,12 +1,22 @@
 import hashlib
 import json
 import stat
+import struct
 import tempfile
 import unittest
 import warnings
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
+
+from test_arsc_reader import (
+    PRIVATE_VALUE,
+    configuration,
+    resource_entry,
+    resource_table,
+    type_chunk,
+)
+from test_dex_inventory import DEMO
 
 from android_apk_mcp.apk_library import ApkLibrary
 from android_apk_mcp.project_decompile import decompile_release
@@ -57,7 +67,7 @@ class ProjectDecompileTests(unittest.TestCase):
         first = decompile_release(self.library, release_id)
         output = Path(first["directory"])
         self.assertEqual(first["release_id"], release_id)
-        self.assertEqual(output, self.library.root / "projects" / release_id)
+        self.assertEqual(output, self.library.root / "projects-v2" / release_id)
         self.assertIs(first["cache_hit"], False)
         self.assertIsInstance(first["coverage_complete"], bool)
 
@@ -108,6 +118,36 @@ class ProjectDecompileTests(unittest.TestCase):
             decompile_release(self.library, release_id)
         self.assertEqual(path.read_bytes(), modified)
 
+    def test_cache_rechecks_the_archived_apk(self):
+        release = write_apk(self.root / "cached.apk", [("assets/info.txt", b"sample")])
+        release_id = self.library.import_release([release])["id"]
+        report = decompile_release(self.library, release_id)
+        manifest = Path(report["directory"]) / "integrity.json"
+        before = manifest.read_bytes()
+        source = release.read_bytes()
+        archived = self.library.objects / f"{hashlib.sha256(source).hexdigest()}.apk"
+        archived.write_bytes(source.replace(b"sample", b"edited"))
+        with self.assertRaisesRegex(ValueError, "checksum does not match"):
+            decompile_release(self.library, release_id)
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_schema_two_uses_a_separate_default_directory(self):
+        release_id = self.add_release()
+        old_root = self.library.root / "projects"
+        old_project = old_root / release_id
+        old_project.mkdir(parents=True)
+        manifest = old_project / "integrity.json"
+        old_data = json.dumps(
+            {"schema": "android-apk-mcp/project-1", "release_id": release_id, "files": {}}
+        ).encode()
+        manifest.write_bytes(old_data)
+        report = decompile_release(self.library, release_id)
+        self.assertEqual(report["schema"], "android-apk-mcp/project-2")
+        self.assertEqual(Path(report["directory"]), self.library.root / "projects-v2" / release_id)
+        self.assertEqual(manifest.read_bytes(), old_data)
+        with self.assertRaisesRegex(ValueError, "another schema"):
+            decompile_release(self.library, release_id, out=old_root)
+
     def test_limits_leave_explicit_rows_without_skipping_later_members(self):
         release = write_apk(
             self.root / "limited.apk",
@@ -124,6 +164,46 @@ class ProjectDecompileTests(unittest.TestCase):
         self.assertEqual(assets["assets/small.bin"]["status"], "copied")
         self.assertFalse(report["coverage_complete"])
 
+    @unittest.skipUnless(DEMO.is_file(), "Build the signed project APK fixture first.")
+    def test_project_links_method_ir_and_resource_definitions_to_hashed_artifacts(self):
+        with ZipFile(DEMO) as source:
+            dex = source.read("classes.dex")
+        arsc = resource_table(
+            type_chunk(0, configuration(), struct.pack("<I", 0), resource_entry(0))
+        )
+        release = write_apk(
+            self.root / "indexed.apk",
+            [("classes.dex", dex), ("resources.arsc", arsc)],
+        )
+        release_id = self.library.import_release([release])["id"]
+        report = decompile_release(self.library, release_id)
+        directory = Path(report["directory"])
+        rows = json.loads((directory / "index.json").read_bytes())["items"]
+        method = next(
+            row
+            for row in rows
+            if row.get("identifier")
+            == "Lorg/mcp/demo/MainActivity;->onCreate(Landroid/os/Bundle;)V"
+        )
+        self.assertEqual(method["status"], "ir_only")
+        body = (directory / method["path"]).read_bytes()
+        self.assertEqual(hashlib.sha256(body).hexdigest(), method["sha256"])
+        self.assertTrue(any(block["successors"] for block in json.loads(body)["ir"]["blocks"]))
+        self.assertEqual(report["dex_definitions"]["known_totals"]["methods"], 12)
+        self.assertEqual(sum(report["method_status_counts"].values()), 12)
+
+        (entry,) = [row for row in rows if row["kind"] == "resource_entry"]
+        self.assertEqual(entry["qualified_name"], "org.example.resources:string/headline")
+        table = (directory / entry["path"]).read_bytes()
+        self.assertEqual(hashlib.sha256(table).hexdigest(), entry["sha256"])
+        self.assertNotIn(PRIVATE_VALUE.encode(), table)
+        self.assertEqual(report["resource_table_status_counts"], {"decoded": 1})
+
+        with patch("android_apk_mcp.project_decompile.MAX_IR_METHODS", 1):
+            limited = decompile_release(self.library, release_id, out=self.root / "limited")
+        self.assertEqual(limited["method_status_counts"]["skipped_by_limit"], 11)
+        self.assertFalse(limited["coverage_complete"])
+
     def test_modified_archived_apk_aborts_before_bundle_publication(self):
         release = write_apk(self.root / "verified.apk", [("assets/info.txt", b"sample")])
         release_id = self.library.import_release([release])["id"]
@@ -133,7 +213,7 @@ class ProjectDecompileTests(unittest.TestCase):
         archived.write_bytes(source.replace(b"sample", b"edited"))
         with self.assertRaisesRegex(ValueError, "checksum does not match"):
             decompile_release(self.library, release_id)
-        self.assertFalse((self.library.root / "projects" / release_id).exists())
+        self.assertFalse((self.library.root / "projects-v2" / release_id).exists())
 
     def test_refuses_traversal_duplicate_alias_and_symlink_archive_members(self):
         symlink = ZipInfo("assets/link")
@@ -153,4 +233,4 @@ class ProjectDecompileTests(unittest.TestCase):
                     release_id = self.library.import_release([path])["id"]
                     decompile_release(self.library, release_id)
         self.assertFalse((self.root / "escaped.txt").exists())
-        self.assertEqual(list((self.library.root / "projects").glob("*/index.json")), [])
+        self.assertEqual(list((self.library.root / "projects-v2").glob("*/index.json")), [])

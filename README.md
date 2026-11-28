@@ -171,26 +171,39 @@ android-apk-mcp decompile RELEASE_ID
 ```
 
 The MCP tool `decompile` takes the same release ID. Both entry points keep the project
-on the local machine. The default destination is `<library>/projects/<release-id>/`.
-The CLI accepts `--out DIRECTORY` to select the parent directory.
+on the local machine. Schema 2 bundles go in `<library>/projects-v2/<release-id>/`.
+Schema 1 bundles are under `<library>/projects/<release-id>/`. The CLI accepts
+`--out DIRECTORY` to select a new parent directory during an upgrade.
 
 The project contains split-specific manifests and a merged view of their declarations,
 decoded resource XML, copied binary resources and assets, and local native libraries
 with bounded ELF metadata. The file names on disk are generated. `index.json` maps
 them to the original APK member names and records DEX class, method, and field definitions.
-`integrity.json` hashes the emitted files and the two reports. A repeat request verifies
-the existing directory before reusing it. If it was edited, use a different output directory.
+For each supported `resources.arsc`, the table report lists resource IDs, qualified names,
+and configuration fingerprints. Method rows link to local `dex_ir/` artifacts where the
+built-in reader recovered a body. The IR describes normal control flow and marks partial
+instruction or branch recovery. Methods without a DEX body and methods affected by a
+budget or parse failure have explicit statuses.
 
-`coverage.json` reports item counts and outstanding stages. This inventory uses built-in
-readers only. Java, Smali, DEX IR, ARSC table decoding, framework extraction, signing
-analysis, and cross-references remain outside this command's current coverage. Use the
-existing analysis commands above for their supported engine output.
+`integrity.json` hashes the emitted files and both reports. A repeat request verifies
+the archived APKs and the existing directory before reusing it. If the output was
+edited, use a different output directory.
+
+`coverage.json` reports known DEX definition totals, counts of inputs with unknown
+totals, method outcomes, resource table outcomes, and outstanding stages. This
+inventory uses built-in readers. Java, Smali, exception control flow, ARSC value
+resolution, framework extraction, signing analysis, and cross-references remain outside
+this command's current coverage. The existing analysis commands expose additional
+engine output.
 
 The project builder limits each copied member to 128 MiB, with a 384 MiB or 8,192-file
 artifact budget, a 128 MiB index budget, and a five-minute run deadline. XML and DEX
-readers apply tighter operation-specific limits. Entries beyond a member or artifact
-limit are recorded with an explicit reason. A fatal input or project-wide limit aborts
-publication. Keep the output under a directory you control.
+readers apply tighter operation-specific limits. Project-wide IR budgets cover
+4,096 method attempts and 80,000 instruction records. The resource table index
+accepts up to 25,000 definitions across the release, with 64 MiB per parsed table
+and 192 MiB of parsed resource tables. Entries beyond a stage or artifact limit
+receive an explicit reason. A fatal input or project-wide limit aborts publication.
+Keep the output under a directory you control.
 
 ## Connect an MCP client
 
