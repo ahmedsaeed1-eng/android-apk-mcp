@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android APK and DEX tests (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install the project
+        run: python -m pip install .
+      - name: Build and sign both demo APKs
+        shell: pwsh
+        run: ./scripts/build-demo.ps1
+      - name: Set up the pinned JADX release
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'jadx-1.5.6.zip'
+          Invoke-WebRequest -Uri 'https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip' -OutFile $archive
+          $expected = '545ea2be9c242511bc145755cf4bda2485ade42966e096f8b4d3da2a230e8974'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+              throw 'JADX release checksum mismatch.'
+          }
+          $toolPath = Join-Path $env:RUNNER_TEMP 'jadx'
+          Expand-Archive -LiteralPath $archive -DestinationPath $toolPath
+          $jars = @(Get-ChildItem -LiteralPath $toolPath -Recurse -File -Filter 'jadx-1.5.6-all.jar')
+          if ($jars.Count -ne 1) { throw 'Expected one JADX CLI distribution JAR.' }
+          "MCP_JADX_JAR=$($jars[0].FullName)" >> $env:GITHUB_ENV
+      - name: Run the suite with the APK fixtures
+        shell: pwsh
+        run: |
+          python -c 'from dex_analysis import dex_engine_status; engine = dex_engine_status(); assert engine["status"] == "available", engine'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -v
+      - name: Record hosted test scope
+        shell: pwsh
+        run: |
+          'The Windows job builds the Java APK fixtures and runs JADX on real DEX. The two Flutter AOT integration cases are skipped because this job does not provision Flutter or Jadart.' >> $env:GITHUB_STEP_SUMMARY
+
+  package:
+    name: Build and install distributions (Python 3.11)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Build distributions
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - name: Verify installed CLI and MCP server
+        run: |
+          python -m pip install dist/*.whl
+          python -m pip check
+          cd "$RUNNER_TEMP"
+          python -c 'import os; from importlib.metadata import version; assert os.environ["GITHUB_REF_TYPE"] != "tag" or os.environ["GITHUB_REF_NAME"] == "v" + version("android-apk-mcp"), "Tag and package version differ"'
+          export ANDROID_APK_MCP_LIBRARY="$RUNNER_TEMP/apk-smoke-library"
+          android-apk-mcp list
+          python - <<'PY'
+          import asyncio
+          import os
+          import shutil
+          from mcp import ClientSession, StdioServerParameters
+          from mcp.client.stdio import stdio_client
+
+          async def verify():
+              executable = shutil.which("android-apk-mcp-server")
+              assert executable is not None
+              config = StdioServerParameters(
+                  command=executable,
+                  env={"ANDROID_APK_MCP_LIBRARY": os.environ["ANDROID_APK_MCP_LIBRARY"]},
+              )
+              async with stdio_client(config) as (incoming, outgoing):
+                  async with ClientSession(incoming, outgoing) as session:
+                      await session.initialize()
+                      names = {tool.name for tool in (await session.list_tools()).tools}
+                      assert {"import_release", "start_device_analysis", "get_analysis"} <= names
+                      result = await session.call_tool("list_releases", {})
+                      assert not result.isError and result.structuredContent["total"] == 0
+
+          asyncio.run(verify())
+          PY
+      - name: Write release checksums
+        working-directory: dist
+        run: sha256sum ./*.whl ./*.tar.gz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v5
+        with:
+          name: python-distributions
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish tested distributions to GitHub Releases
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: [android, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: python-distributions
+          path: dist
+      - name: Verify and publish release assets
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" ./*.whl ./*.tar.gz ./SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

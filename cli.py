@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+if __package__:
+    from .adb_import import export_installed_apks, list_devices
+    from .apk_library import ApkLibrary
+    from .release_analysis import ReleaseAnalysis, analysis_engines
+else:
+    from adb_import import export_installed_apks, list_devices
+    from apk_library import ApkLibrary
+    from release_analysis import ReleaseAnalysis, analysis_engines
+
+
+def default_library() -> Path:
+    configured = os.environ.get("ANDROID_APK_MCP_LIBRARY")
+    if configured:
+        return Path(configured).expanduser()
+
+    source_root = Path(__file__).resolve().parent
+    if not __package__ or (source_root / "pyproject.toml").is_file():
+        return source_root / "data"
+
+    if os.name == "nt":
+        configured_base = os.environ.get("LOCALAPPDATA")
+        base = Path(configured_base) if configured_base else Path.home() / "AppData" / "Local"
+        return base / "AndroidApkMcp"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "AndroidApkMcp"
+    configured_base = os.environ.get("XDG_DATA_HOME")
+    base = Path(configured_base) if configured_base else Path.home() / ".local" / "share"
+    return base / "android-apk-mcp"
+
+
+def run(argv: list[str] | None = None) -> None:
+    if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
+        sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description="MCP | Local Android APK library for developers")
+    parser.add_argument(
+        "--library", type=Path, default=default_library(),
+        help="Library directory (also configurable with ANDROID_APK_MCP_LIBRARY)",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("serve", help="Run the MCP stdio server")
+    commands.add_parser("devices", help="List Android devices reported by ADB")
+    adb = commands.add_parser("import-device", help="Archive an installed APK set using authorized ADB")
+    adb.add_argument("package")
+    adb.add_argument("--serial")
+    scan_device = commands.add_parser("analyze-device", help="Copy and analyze an installed app")
+    scan_device.add_argument("package")
+    scan_device.add_argument("--serial")
+    scan_apks = commands.add_parser("analyze-apks", help="Archive and analyze local APK files")
+    scan_apks.add_argument("apk", nargs="+", type=Path)
+    scan = commands.add_parser("analyze", help="Analyze an archived release")
+    scan.add_argument("release_id")
+    report = commands.add_parser("analysis-report", help="Read the latest state of an analysis")
+    report.add_argument("analysis_id")
+    reports = commands.add_parser("analyses", help="List analysis jobs")
+    reports.add_argument("--limit", type=int, default=20)
+    reports.add_argument("--offset", type=int, default=0)
+    commands.add_parser("engines", help="Check the local DEX and Flutter AOT engines")
+    load = commands.add_parser("import", help="Archive one base APK and its optional splits")
+    load.add_argument("apk", nargs="+", type=Path)
+    listing = commands.add_parser("list", help="List releases")
+    listing.add_argument("--package")
+    listing.add_argument("--limit", type=int, default=20)
+    listing.add_argument("--offset", type=int, default=0)
+    for command in ("inspect", "export", "brief"):
+        commands.add_parser(command).add_argument("release_id")
+    diff = commands.add_parser("compare", help="Compare two releases")
+    diff.add_argument("before_id")
+    diff.add_argument("after_id")
+    note = commands.add_parser("note", help="Record an observed behavior and the evidence for it")
+    note.add_argument("release_id")
+    note.add_argument("title")
+    note.add_argument("behavior")
+    note.add_argument("evidence")
+    args = parser.parse_args(argv)
+    args.library = args.library.expanduser()
+
+    try:
+        if args.command == "serve":
+            if __package__:
+                from .mcp_server import create_server
+            else:
+                from mcp_server import create_server
+
+            create_server(args.library).run(transport="stdio")
+            return
+        if args.command == "devices":
+            result = list_devices()
+        elif args.command == "engines":
+            result = analysis_engines()
+        else:
+            store = ApkLibrary(args.library)
+            if args.command in {"analyze", "analyze-device", "analyze-apks", "analysis-report", "analyses"}:
+                analyses = ReleaseAnalysis(store)
+                if args.command == "analyze-device":
+                    result = analyses.start(package=args.package, serial=args.serial)
+                elif args.command == "analyze-apks":
+                    result = analyses.start(release_id=store.import_release(args.apk)["id"])
+                elif args.command == "analyze":
+                    result = analyses.start(release_id=args.release_id)
+                elif args.command == "analyses":
+                    result = analyses.list(args.limit, args.offset)
+                else:
+                    result = analyses.get(args.analysis_id)
+            elif args.command == "import-device":
+                with export_installed_apks(args.package, args.serial) as paths:
+                    result = store.import_release(paths, expected_package=args.package)
+            elif args.command == "import":
+                result = store.import_release(args.apk)
+            elif args.command == "list":
+                result = store.list_releases(args.package, args.limit, args.offset)
+            elif args.command == "compare":
+                result = store.compare(args.before_id, args.after_id)
+            elif args.command == "note":
+                result = store.add_observation(args.release_id, args.title, args.behavior, args.evidence)
+            elif args.command == "inspect":
+                result = store.inspect_release(args.release_id)
+            elif args.command == "export":
+                result = store.export_release(args.release_id)
+            else:
+                result = store.implementation_brief(args.release_id)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        if args.command in {"analyze", "analyze-device", "analyze-apks"} and result["status"] == "failed":
+            parser.exit(1)
+    except ModuleNotFoundError as error:
+        if error.name == "mcp":
+            parser.exit(1, "Install the MCP SDK with python -m pip install -r requirements.txt.\n")
+        raise
+    except (ValueError, OSError, sqlite3.Error, RuntimeError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+def serve() -> None:
+    run([*sys.argv[1:], "serve"])
+
+
+if __name__ == "__main__":
+    run()

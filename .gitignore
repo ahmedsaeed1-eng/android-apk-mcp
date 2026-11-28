@@ -1,0 +1,12 @@
+/.venv/
+/.tools/
+/build/
+/dist/
+/*.egg-info/
+/data/
+**/__pycache__/
+*.pyc
+/.codex/config.toml
+/mcp.local.json
+/README.ar.md
+/demo/out/

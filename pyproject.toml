@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "android-apk-mcp"
+dynamic = ["version"]
+description = "Local MCP server and CLI for archiving, comparing and analyzing Android APK releases"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["mcp==1.30.0"]
+keywords = ["android", "apk", "mcp", "adb", "dex", "flutter"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development",
+]
+
+[project.scripts]
+android-apk-mcp = "android_apk_mcp.cli:run"
+android-apk-mcp-server = "android_apk_mcp.cli:serve"
+
+[project.urls]
+Repository = "https://github.com/ahmedsaeed1-eng/android-apk-mcp"
+Issues = "https://github.com/ahmedsaeed1-eng/android-apk-mcp/issues"
+
+[tool.setuptools]
+packages = ["android_apk_mcp"]
+package-dir = { android_apk_mcp = "." }
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = { attr = "android_apk_mcp.__version__" }

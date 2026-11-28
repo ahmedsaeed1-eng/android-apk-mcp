@@ -1,0 +1,6 @@
+include CHANGELOG.md CONTRIBUTING.md SECURITY.md THIRD_PARTY.md requirements.txt
+recursive-include scripts *.ps1
+prune .tools
+prune .venv
+prune data
+global-exclude *.apk *.aab *.dex *.jar *.jks *.keystore *.sqlite3 *.pyc
