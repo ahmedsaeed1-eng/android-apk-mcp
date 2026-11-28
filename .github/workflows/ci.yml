@@ -93,7 +93,10 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Install fixture SDK components
-        run: sdkmanager --install 'build-tools;36.0.0' 'platforms;android-35' 'platforms;android-36' 'ndk;28.2.13676358'
+        run: |
+          sdkmanagers=("$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager)
+          test -x "${sdkmanagers[0]}"
+          "${sdkmanagers[0]}" --install 'build-tools;36.0.0' 'platforms;android-35' 'platforms;android-36' 'ndk;28.2.13676358'
       - name: Install the fixture's Flutter SDK
         run: |
           flutter_sdk="$RUNNER_TEMP/flutter"
