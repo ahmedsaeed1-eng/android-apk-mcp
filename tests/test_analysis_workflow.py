@@ -4,15 +4,64 @@ import json
 import shutil
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import test_mcp_lifecycle as lifecycle
 from test_apk_library import write_fixture
 
 from android_apk_mcp.android_manifest import inspect_manifest
+from android_apk_mcp.apk_library import ApkLibrary
+from android_apk_mcp.release_analysis import ReleaseAnalysis
 
 FLUTTER = lifecycle.PROJECT / "demo" / "flutter" / "out" / "flutter-arm64.apk"
+
+
+class AnalysisInputBudgetTests(unittest.TestCase):
+    def test_native_limits_preserve_dex_from_other_splits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = root / "base.apk"
+            feature = root / "feature.apk"
+            write_fixture(base)
+            write_fixture(feature, split="feature")
+            with ZipFile(base, "a") as apk:
+                apk.writestr("lib/arm64-v8a/a.so", b"first native input")
+                apk.writestr("lib/arm64-v8a/b.so", b"additional native input")
+            with ZipFile(feature, "a") as apk:
+                apk.writestr("classes.dex", b"independent DEX input")
+            library = ApkLibrary(root / "library")
+            archived = library.import_release([base, feature])
+            staging = root / "staging"
+            staging.mkdir()
+            with patch("android_apk_mcp.release_analysis.MAX_ITEMS", 1):
+                selected = ReleaseAnalysis(library)._selected_inputs(
+                    library._load(archived["id"]), staging
+                )
+            self.assertEqual(selected.omitted_native, 1)
+            self.assertEqual(selected.omitted_code, 0)
+            self.assertEqual(len(selected.native_files), 1)
+            self.assertEqual(len(selected.dex_files), 1)
+            self.assertEqual(selected.code[0]["split"], "feature")
+
+            original_open = ZipFile.open
+
+            def open_with_corruption(archive, name, *args, **kwargs):
+                if getattr(name, "filename", name) == "lib/arm64-v8a/a.so":
+                    raise zlib.error("damaged member")
+                return original_open(archive, name, *args, **kwargs)
+
+            damaged_staging = root / "damaged-staging"
+            damaged_staging.mkdir()
+            with patch.object(ZipFile, "open", open_with_corruption):
+                damaged = ReleaseAnalysis(library)._selected_inputs(
+                    library._load(archived["id"]), damaged_staging
+                )
+            self.assertEqual(damaged.native[0]["status"], "unreadable")
+            self.assertEqual(len(damaged.native_files), 1)
+            self.assertEqual(len(damaged.dex_files), 1)
 
 
 class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):

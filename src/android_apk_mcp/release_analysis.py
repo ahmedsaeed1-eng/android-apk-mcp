@@ -3,12 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import lzma
 import os
 import re
 import tempfile
 import threading
 import time
 import uuid
+import zlib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -29,6 +31,7 @@ DART = re.compile(r"lib/([A-Za-z0-9_-]+)/(libapp|libflutter)\.so")
 NATIVE = re.compile(r"lib/[A-Za-z0-9_-]+/[^/]+\.so")
 MAX_INPUT = 512 * 1024**2
 MAX_STAGED = 2 * 1024**3
+MAX_NATIVE_STAGED = 512 * 1024**2
 MAX_ITEMS = 512
 MAX_RESOURCE_APK = 512 * 1024**2
 MAX_RESOURCE_APKS = 1024**3
@@ -44,6 +47,8 @@ class AnalysisInputs:
     dart_files: list[tuple[str, str, Path]] = field(default_factory=list)
     native_files: list[tuple[str, str, Path]] = field(default_factory=list)
     resource_apks: list[tuple[str, Path]] = field(default_factory=list)
+    omitted_code: int = 0
+    omitted_native: int = 0
 
 
 def now() -> str:
@@ -135,6 +140,8 @@ class ReleaseAnalysis:
         if path.resolve() != path:
             raise ValueError("Invalid analysis inventory path.")
         inventory = json.loads(path.read_text(encoding="utf-8"))
+        if omitted := inventory.get("omitted_inputs"):
+            result["omitted"] = omitted
         stages = report["stages"]
         dex_results = {row["input"]: row for row in stages["dex"].get("inputs", ())}
         dart_results = {
@@ -180,9 +187,11 @@ class ReleaseAnalysis:
             elif entry["status"] == "staged":
                 item["analysis_status"] = (
                     "inventoried"
-                    if entry.get("member", "").endswith("/libflutter.so")
-                    else stages[kind]["status"]
+                    if kind == "dart" and entry["member"].endswith("/libflutter.so")
+                    else "skipped"
                 )
+                if item["analysis_status"] == "skipped":
+                    item["diagnostic"] = stages[kind].get("diagnostic", "no_per_input_result")
             result["inputs"].append(item)
         result["total"] = len(all_inputs)
         return result
@@ -264,6 +273,7 @@ class ReleaseAnalysis:
     def _selected_inputs(self, release: dict, directory: Path) -> AnalysisInputs:
         result = AnalysisInputs()
         consumed = 0
+        native_bytes = 0
         resource_bytes = 0
         member_count = 0
         for index, (split, part) in enumerate(release["parts"].items()):
@@ -301,21 +311,29 @@ class ReleaseAnalysis:
                     is_native = NATIVE.fullmatch(member) is not None
                     if not is_dex and not is_native:
                         continue
+                    is_code = is_dex or is_dart
+                    track_code = is_code and len(result.code) < MAX_ITEMS
+                    track_native = is_native and len(result.native) < MAX_ITEMS
+                    result.omitted_code += is_code and not track_code
+                    result.omitted_native += is_native and not track_native
+                    if not track_code and not track_native:
+                        continue
                     info = apk.getinfo(member)
-                    if member_count >= MAX_ITEMS:
-                        raise ValueError("Too many DEX or native-library entries in this release.")
                     member_count += 1
-                    inventory = result.native if is_native else result.code
                     entry = {
                         "split": split or None,
                         "member": member,
                         "apk_sha256": part["sha256"],
                         "bytes": info.file_size,
                     }
-                    inventory.append(entry)
-                    if is_dart:
+                    if track_code:
                         result.code.append(entry)
-                    if info.file_size > MAX_INPUT or consumed + info.file_size > MAX_STAGED:
+                    if track_native:
+                        result.native.append(entry)
+                    available = (
+                        MAX_STAGED - consumed if track_code else MAX_NATIVE_STAGED - native_bytes
+                    )
+                    if info.file_size > min(MAX_INPUT, available):
                         entry["status"] = "size_limit"
                         continue
                     extension = ".dex" if is_dex else ".so"
@@ -333,21 +351,32 @@ class ReleaseAnalysis:
                                 digest.update(block)
                         if size != info.file_size:
                             raise ValueError("Member size does not match the archive.")
-                    except (BadZipFile, NotImplementedError, RuntimeError, ValueError):
+                    except (
+                        BadZipFile,
+                        EOFError,
+                        lzma.LZMAError,
+                        NotImplementedError,
+                        RuntimeError,
+                        ValueError,
+                        zlib.error,
+                    ):
                         target.unlink(missing_ok=True)
                         entry["status"] = "unreadable"
                         continue
-                    consumed += size
+                    if track_code:
+                        consumed += size
+                    else:
+                        native_bytes += size
                     entry.update(
                         status="staged",
                         input_file=name,
                         sha256=digest.hexdigest(),
                     )
-                    if is_dex:
+                    if is_dex and track_code:
                         result.dex_files.append(target)
-                    if is_dart:
+                    if is_dart and track_code:
                         result.dart_files.append((split, member, target))
-                    if is_native:
+                    if track_native:
                         result.native_files.append((split, member, target))
         return result
 
@@ -369,6 +398,14 @@ class ReleaseAnalysis:
                     "code_inputs": selected.code,
                     "native_inputs": selected.native,
                     "resource_inputs": selected.resources,
+                    "omitted_inputs": {
+                        name: count
+                        for name, count in (
+                            ("code", selected.omitted_code),
+                            ("native", selected.omitted_native),
+                        )
+                        if count
+                    },
                     "apks": [
                         {
                             "split": split or None,
@@ -398,12 +435,14 @@ class ReleaseAnalysis:
             covered = sum(item["status"] == "staged" for item in selected.code)
             resource_coverage = sum(item["status"] == "staged" for item in selected.resources)
             native_coverage = sum(item["status"] == "staged" for item in selected.native)
+            code_total = len(selected.code) + selected.omitted_code
+            native_total = len(selected.native) + selected.omitted_native
             status = (
                 "complete"
                 if (
-                    covered == len(selected.code)
+                    covered == code_total
                     and resource_coverage == len(selected.resources)
-                    and native_coverage == len(selected.native)
+                    and native_coverage == native_total
                     and all(
                         stage["status"] in {"not_applicable", "complete"}
                         for stage in stages.values()
@@ -423,7 +462,7 @@ class ReleaseAnalysis:
                 f"- APK files: {summary['apk_count']}\n"
                 f"- Manifest permissions: {summary['permission_count']}\n"
                 f"- Manifest components: {summary['component_count']}\n"
-                f"- Code inputs read: {covered} of {len(selected.code)}\n"
+                f"- Code inputs read: {covered} of {code_total}\n"
                 f"- JADX (DEX): {dex['status']}\n"
                 f"- Jadart (Flutter AOT): {dart['status']}\n"
                 f"- Android resources: {resources['status']}\n"
@@ -444,9 +483,9 @@ class ReleaseAnalysis:
             finished_at=now(),
             release=summary,
             stages=stages,
-            code_inputs={"staged": covered, "total": len(selected.code)},
+            code_inputs={"staged": covered, "total": code_total},
             resource_inputs={"staged": resource_coverage, "total": len(selected.resources)},
-            native_inputs={"staged": native_coverage, "total": len(selected.native)},
+            native_inputs={"staged": native_coverage, "total": native_total},
             directory=str(run),
             inventory="artifacts/inventory.json",
             summary="artifacts/summary.md",
