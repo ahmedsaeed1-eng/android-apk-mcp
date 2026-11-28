@@ -191,7 +191,10 @@ jobs:
                   async with ClientSession(incoming, outgoing) as session:
                       await session.initialize()
                       names = {tool.name for tool in (await session.list_tools()).tools}
-                      assert {"import_release", "start_device_analysis", "get_analysis"} <= names
+                      assert {
+                          "import_release", "start_device_analysis", "get_analysis",
+                          "list_analysis_inputs", "summarize_android_benchmark",
+                      } <= names
                       result = await session.call_tool("list_releases", {})
                       assert not result.isError and result.structuredContent["total"] == 0
 

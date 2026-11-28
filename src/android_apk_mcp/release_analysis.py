@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
@@ -18,15 +19,31 @@ from .adb_import import export_installed_apks
 from .apk_library import ApkLibrary
 from .dart_analysis import analyze_dart, dart_engine_status
 from .dex_analysis import analyze_dex, dex_engine_status
+from .native_analysis import analyze_native
+from .resource_analysis import analyze_resources
 
 LOG = logging.getLogger(__name__)
 RUN_ID = re.compile(r"[0-9a-f]{32}")
 DEX = re.compile(r"classes(?:[0-9]+)?\.dex")
 DART = re.compile(r"lib/([A-Za-z0-9_-]+)/(libapp|libflutter)\.so")
+NATIVE = re.compile(r"lib/[A-Za-z0-9_-]+/[^/]+\.so")
 MAX_INPUT = 512 * 1024**2
 MAX_STAGED = 2 * 1024**3
 MAX_ITEMS = 512
+MAX_RESOURCE_APK = 512 * 1024**2
+MAX_RESOURCE_APKS = 1024**3
 CHUNK = 1024**2
+
+
+@dataclass
+class AnalysisInputs:
+    code: list[dict] = field(default_factory=list)
+    native: list[dict] = field(default_factory=list)
+    resources: list[dict] = field(default_factory=list)
+    dex_files: list[Path] = field(default_factory=list)
+    dart_files: list[tuple[str, str, Path]] = field(default_factory=list)
+    native_files: list[tuple[str, str, Path]] = field(default_factory=list)
+    resource_apks: list[tuple[str, Path]] = field(default_factory=list)
 
 
 def now() -> str:
@@ -107,6 +124,69 @@ class ReleaseAnalysis:
             runs.append({field: report[field] for field in fields if field in report})
         return {"total": len(paths), "analyses": runs}
 
+    def inputs(self, analysis_id: str, limit: int = 50, offset: int = 0) -> dict:
+        if not 1 <= limit <= 100 or not 0 <= offset <= 100_000:
+            raise ValueError("Use a limit of 1–100 and an offset of 0–100000.")
+        report = self.get(analysis_id)
+        result = {"status": report["status"], "total": 0, "inputs": []}
+        if "inventory" not in report:
+            return result
+        path = self._run_path(analysis_id) / "artifacts" / "inventory.json"
+        if path.resolve() != path:
+            raise ValueError("Invalid analysis inventory path.")
+        inventory = json.loads(path.read_text(encoding="utf-8"))
+        stages = report["stages"]
+        dex_results = {row["input"]: row for row in stages["dex"].get("inputs", ())}
+        dart_results = {
+            (origin["split"], origin["member"]): row
+            for row in stages["dart"].get("variants", ())
+            for origin in row["origins"]
+        }
+        resource_results = {
+            row["split"]: row for row in stages.get("resources", {}).get("parts", ())
+        }
+        native_results = {
+            (row["split"], row["member"]): row
+            for row in stages.get("native", {}).get("libraries", ())
+        }
+        all_inputs = [
+            *(
+                (("dex" if DEX.fullmatch(row["member"]) else "dart"), row)
+                for row in inventory["code_inputs"]
+            ),
+            *(("native", row) for row in inventory.get("native_inputs", ())),
+            *(("resources", row) for row in inventory.get("resource_inputs", ())),
+        ]
+        for kind, entry in all_inputs[offset : offset + limit]:
+            outcome = None
+            if entry["status"] == "staged":
+                if kind == "dex":
+                    outcome = dex_results.get(entry["input_file"])
+                elif kind == "dart":
+                    outcome = dart_results.get((entry["split"], entry["member"]))
+                elif kind == "native":
+                    outcome = native_results.get((entry["split"], entry["member"]))
+                else:
+                    outcome = resource_results.get(entry["split"])
+            item = {**entry, "kind": kind}
+            if outcome is not None:
+                item["analysis_status"] = outcome["status"]
+                item["artifact_count"] = len(outcome.get("artifacts", ())) + bool(
+                    outcome.get("artifact")
+                )
+                diagnostic = outcome.get("issue") or outcome.get("diagnostic")
+                if diagnostic:
+                    item["diagnostic"] = diagnostic
+            elif entry["status"] == "staged":
+                item["analysis_status"] = (
+                    "inventoried"
+                    if entry.get("member", "").endswith("/libflutter.so")
+                    else stages[kind]["status"]
+                )
+            result["inputs"].append(item)
+        result["total"] = len(all_inputs)
+        return result
+
     def _update(self, state: dict, **changes) -> None:
         state.update(changes, updated_at=now())
         write_json(self._run_path(state["id"]) / "report.json", state)
@@ -179,38 +259,67 @@ class ReleaseAnalysis:
                 raise ValueError("Archived APK SHA-256 does not match its release record.")
             raw.seek(0)
             with ZipFile(raw) as apk:
-                yield apk
+                yield apk, raw
 
-    def _selected_inputs(
-        self, release: dict, directory: Path
-    ) -> tuple[list[dict], list[Path], list[tuple[str, str, Path]]]:
-        report = []
-        dex_files = []
-        dart_files = []
+    def _selected_inputs(self, release: dict, directory: Path) -> AnalysisInputs:
+        result = AnalysisInputs()
         consumed = 0
+        resource_bytes = 0
+        member_count = 0
         for index, (split, part) in enumerate(release["parts"].items()):
-            with self._verified_archive(part["sha256"]) as apk:
+            with self._verified_archive(part["sha256"]) as (apk, raw):
+                if any(
+                    name == "resources.arsc" or (name.startswith("res/") and name.endswith(".xml"))
+                    for name in part["entries"]
+                ):
+                    size = os.fstat(raw.fileno()).st_size
+                    resource = {"split": split or None, "apk_sha256": part["sha256"], "bytes": size}
+                    if size > MAX_RESOURCE_APK or resource_bytes + size > MAX_RESOURCE_APKS:
+                        result.resources.append({**resource, "status": "size_limit"})
+                    else:
+                        target = directory / f"{index:02d}-resources.apk"
+                        raw.seek(0)
+                        digest = hashlib.sha256()
+                        remaining = size
+                        with target.open("xb") as writer:
+                            while remaining and (block := raw.read(min(CHUNK, remaining))):
+                                writer.write(block)
+                                digest.update(block)
+                                remaining -= len(block)
+                        if remaining or raw.read(1) or digest.hexdigest() != part["sha256"]:
+                            raise ValueError(
+                                "Archived APK changed while staging Android resources."
+                            )
+                        result.resource_apks.append((split, target))
+                        result.resources.append(
+                            {**resource, "input_file": target.name, "status": "staged"}
+                        )
+                        resource_bytes += size
                 for member in sorted(part["entries"]):
                     is_dex = DEX.fullmatch(member) is not None
-                    if not is_dex and not DART.fullmatch(member):
+                    is_dart = DART.fullmatch(member) is not None
+                    is_native = NATIVE.fullmatch(member) is not None
+                    if not is_dex and not is_native:
                         continue
                     info = apk.getinfo(member)
-                    if len(report) >= MAX_ITEMS:
-                        raise ValueError("Too many DEX or Flutter SDK entries in this release.")
+                    if member_count >= MAX_ITEMS:
+                        raise ValueError("Too many DEX or native-library entries in this release.")
+                    member_count += 1
+                    inventory = result.native if is_native else result.code
                     entry = {
                         "split": split or None,
                         "member": member,
                         "apk_sha256": part["sha256"],
                         "bytes": info.file_size,
                     }
+                    inventory.append(entry)
+                    if is_dart:
+                        result.code.append(entry)
                     if info.file_size > MAX_INPUT or consumed + info.file_size > MAX_STAGED:
-                        report.append({**entry, "status": "size_limit"})
+                        entry["status"] = "size_limit"
                         continue
-                    name = (
-                        f"{index:02d}-{len(report):03d}.dex"
-                        if is_dex
-                        else f"{index:02d}-{len(report):03d}.so"
-                    )
+                    extension = ".dex" if is_dex else ".so"
+                    name = f"{index:02d}-{member_count:03d}{extension}"
                     target = directory / name
                     digest = hashlib.sha256()
                     size = 0
@@ -226,22 +335,21 @@ class ReleaseAnalysis:
                             raise ValueError("Member size does not match the archive.")
                     except (BadZipFile, NotImplementedError, RuntimeError, ValueError):
                         target.unlink(missing_ok=True)
-                        report.append({**entry, "status": "unreadable"})
+                        entry["status"] = "unreadable"
                         continue
                     consumed += size
-                    report.append(
-                        {
-                            **entry,
-                            "status": "staged",
-                            "input_file": name,
-                            "sha256": digest.hexdigest(),
-                        }
+                    entry.update(
+                        status="staged",
+                        input_file=name,
+                        sha256=digest.hexdigest(),
                     )
                     if is_dex:
-                        dex_files.append(target)
-                    else:
-                        dart_files.append((split, member, target))
-        return report, dex_files, dart_files
+                        result.dex_files.append(target)
+                    if is_dart:
+                        result.dart_files.append((split, member, target))
+                    if is_native:
+                        result.native_files.append((split, member, target))
+        return result
 
     def _analyze(self, state: dict) -> None:
         release = self.library._load(state["release_id"])
@@ -253,12 +361,14 @@ class ReleaseAnalysis:
             inputs.mkdir()
             output = work / "artifacts"
             output.mkdir()
-            inventory, dex_files, dart_files = self._selected_inputs(release, inputs)
+            selected = self._selected_inputs(release, inputs)
             write_json(
                 output / "inventory.json",
                 {
                     "release": summary,
-                    "code_inputs": inventory,
+                    "code_inputs": selected.code,
+                    "native_inputs": selected.native,
+                    "resource_inputs": selected.resources,
                     "apks": [
                         {
                             "split": split or None,
@@ -271,21 +381,29 @@ class ReleaseAnalysis:
                 },
             )
             self._update(state, step="decompiling_dex", package=summary["package"])
-            dex = analyze_dex(dex_files, output / "dex")
+            dex = analyze_dex(selected.dex_files, output / "dex")
             self._update(state, step="decompiling_flutter_aot")
-            dart = analyze_dart(dart_files, output / "dart")
+            dart = analyze_dart(selected.dart_files, output / "dart")
             if dart["status"] == "not_applicable" and "Flutter" in summary["framework_hints"]:
                 dart = {
                     **dart,
                     "status": "unsupported",
                     "reason": "Flutter artifacts were detected but this release has no analyzable AOT library.",
                 }
-            stages = {"dex": dex, "dart": dart}
-            covered = sum(item["status"] == "staged" for item in inventory)
+            self._update(state, step="decoding_android_resources")
+            resources = analyze_resources(selected.resource_apks, output / "resources")
+            self._update(state, step="inspecting_native_libraries")
+            native = analyze_native(selected.native_files, output / "native")
+            stages = {"dex": dex, "dart": dart, "resources": resources, "native": native}
+            covered = sum(item["status"] == "staged" for item in selected.code)
+            resource_coverage = sum(item["status"] == "staged" for item in selected.resources)
+            native_coverage = sum(item["status"] == "staged" for item in selected.native)
             status = (
                 "complete"
                 if (
-                    covered == len(inventory)
+                    covered == len(selected.code)
+                    and resource_coverage == len(selected.resources)
+                    and native_coverage == len(selected.native)
                     and all(
                         stage["status"] in {"not_applicable", "complete"}
                         for stage in stages.values()
@@ -294,8 +412,9 @@ class ReleaseAnalysis:
                 else "partial"
             )
             scope = (
-                "Static analysis of Android package declarations, ZIP inventory, DEX and supported Flutter AOT. "
-                "Other native code and runtime behavior are outside the analysis. Decompiled code is a reconstruction."
+                "Static analysis of Android package declarations, compiled resources, ZIP inventory, "
+                "DEX, supported Flutter AOT, and native ELF structure. "
+                "Decompiled code is a reconstruction. Runtime evidence comes from a separate benchmark."
             )
             (output / "summary.md").write_text(
                 f"# Android analysis\n\n"
@@ -304,9 +423,11 @@ class ReleaseAnalysis:
                 f"- APK files: {summary['apk_count']}\n"
                 f"- Manifest permissions: {summary['permission_count']}\n"
                 f"- Manifest components: {summary['component_count']}\n"
-                f"- Code inputs read: {covered} of {len(inventory)}\n"
+                f"- Code inputs read: {covered} of {len(selected.code)}\n"
                 f"- JADX (DEX): {dex['status']}\n"
-                f"- Jadart (Flutter AOT): {dart['status']}\n\n"
+                f"- Jadart (Flutter AOT): {dart['status']}\n"
+                f"- Android resources: {resources['status']}\n"
+                f"- Native libraries (ELF): {native['status']}\n\n"
                 f"{scope}\n\nSee `inventory.json` for input evidence and the parent `report.json` for details.\n",
                 encoding="utf-8",
             )
@@ -323,7 +444,9 @@ class ReleaseAnalysis:
             finished_at=now(),
             release=summary,
             stages=stages,
-            code_inputs={"staged": covered, "total": len(inventory)},
+            code_inputs={"staged": covered, "total": len(selected.code)},
+            resource_inputs={"staged": resource_coverage, "total": len(selected.resources)},
+            native_inputs={"staged": native_coverage, "total": len(selected.native)},
             directory=str(run),
             inventory="artifacts/inventory.json",
             summary="artifacts/summary.md",

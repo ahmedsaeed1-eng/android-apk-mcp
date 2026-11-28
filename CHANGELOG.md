@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0
+
+### APK import and analysis
+
+- Verify APK sizes and file identity before and after ADB import. A single deadline covers discovery, copy, and verification of the base and every installed split.
+- Decode compiled Android resources per split. Inspect native ELF libraries for architecture, segments, sections, and shared-library dependencies.
+- Preserve verified Flutter class structure when full AOT code recovery fails. Keep every split's origin when identical AOT libraries reuse one analysis.
+- Page through original APK inputs and stage outcomes with `analysis-inputs` or the MCP `list_analysis_inputs` tool.
+- Summarize measurements exported by AndroidX Benchmark as runtime evidence for development builds.
+
+### Packaging and validation
+
+- Move the Python package to `src/android_apk_mcp/` and accept MCP SDK versions from 1.30.0 up to the next major release.
+- Add Bash setup and fixture builders for Linux and macOS. Verify JADX downloads and use a fixed Jadart revision.
+- Build and analyze signed Java and Flutter fixtures in Ubuntu CI. Run the same analysis suite without skips on macOS. Check the minimum MCP SDK on Windows.
+- Add Ruff and Black to CI and expand the README with platform, client, and feature badges.
+
 ## 0.1.0
 
 - Archive the base APK and splits from local files or an authorized Android device, and verify copies with SHA-256.
@@ -7,4 +24,3 @@
 - Analyze Android DEX through JADX and compatible Flutter AOT snapshots through Jadart. Save reports and distinguish recovered output from incomplete analysis.
 - Start and track analysis jobs through the stdio MCP server, or run analysis directly from the CLI.
 - Provide buildable Java and Flutter fixtures and a test suite for the archive and analysis workflows.
-- Add Bash setup and fixture builders, validate both analysis engines in Linux and macOS CI, and check Python source with Ruff and Black.

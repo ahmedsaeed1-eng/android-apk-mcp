@@ -24,6 +24,7 @@ MAX_ENGINE_JSON_BYTES = 16 * 1024**2
 MAX_OUTPUT_FILES = 20_000
 MAX_VARIANTS = 12
 TOTAL_TIMEOUT_SECONDS = 300
+STRUCTURE_RECOVERY_SECONDS = 15
 OPERATIONS = {
     "arm64-v8a": ("elf_arm64", "pseudo_dart", 3),
     "armeabi-v7a": ("elf_arm", "control_flow", 2),
@@ -227,6 +228,74 @@ def _text_field(value: object) -> str | None:
     return value if isinstance(value, str) and VERIFICATION_LABEL.fullmatch(value) else None
 
 
+def _export_structure(
+    engine: tuple[str, ...],
+    binary: Path,
+    output: Path,
+    cwd: Path,
+    deadline: float,
+) -> dict:
+    code, structure = _json_call(engine, "classes", binary, cwd, deadline)
+    classes = structure.get("classes")
+    if code or structure.get("ok") is not True or not isinstance(classes, list):
+        return {"status": "failed", "diagnostic": "class_structure_export_failed"}
+    _write_json(output / "classes.json", structure)
+    return {
+        "status": "partial",
+        "structure_classes": len(classes),
+        "diagnostic": "architecture_structure_only",
+        "artifacts": ["classes.json"],
+    }
+
+
+def _export_sources(
+    engine: tuple[str, ...],
+    binary: Path,
+    output: Path,
+    cwd: Path,
+    deadline: float,
+    tier: int,
+) -> dict:
+    output.mkdir()
+    code, exported = _json_call(
+        engine,
+        "export",
+        binary,
+        cwd,
+        deadline,
+        "-q",
+        "-t",
+        str(tier),
+        "-o",
+        str(output),
+        output=output,
+    )
+    if code or exported.get("ok") is not True:
+        return {
+            "status": "failed",
+            "diagnostic": _text_field(exported.get("type")) or "export_failed",
+        }
+    _tree_usage(output)
+    # Leave raw literal and object pools inside the temporary engine workspace.
+    sources = output / "sources"
+    source_files = sum(1 for path in sources.rglob("*.dart") if path.is_file())
+    if not source_files:
+        return {"status": "failed", "diagnostic": "no_source_files"}
+    artifacts = ["sources"]
+    if (output / "summary.txt").is_file():
+        artifacts.append("summary.txt")
+    return {
+        "status": "complete" if tier == 3 else "partial",
+        "diagnostic": None if tier == 3 else "architecture_control_flow_only",
+        "source_files": source_files,
+        "artifacts": artifacts,
+        "methods_listed": exported.get("methods", 0) if type(exported.get("methods")) is int else 0,
+        "libraries_listed": (
+            exported.get("libraries", 0) if type(exported.get("libraries")) is int else 0
+        ),
+    }
+
+
 def _variant(
     engine: tuple[str, ...],
     binary: Path,
@@ -268,64 +337,33 @@ def _variant(
 
     output.mkdir()
     if tier == 0:
-        code, structure = _json_call(engine, "classes", binary, cwd, deadline)
-        if (
-            code
-            or structure.get("ok") is not True
-            or not isinstance(structure.get("classes"), list)
-        ):
-            return {**result, "status": "failed", "diagnostic": "class_structure_export_failed"}
-        _write_json(output / "classes.json", structure)
-        return {
-            **result,
-            "status": "partial",
-            "structure_classes": len(structure["classes"]),
-            "diagnostic": "architecture_structure_only",
-            "artifacts": ["classes.json"],
-        }
+        return {**result, **_export_structure(engine, binary, output, cwd, deadline)}
 
-    code, exported = _json_call(
-        engine,
-        "export",
-        binary,
-        cwd,
-        deadline,
-        "-q",
-        "-t",
-        str(tier),
-        "-o",
-        str(output),
-        output=output,
-    )
-    if code or exported.get("ok") is not True:
-        return {
-            **result,
-            "status": "failed",
-            "diagnostic": _text_field(exported.get("type")) or "export_failed",
-        }
-    _tree_usage(output)
-    # The source tree and concise summary are reviewable deliverables. Leave raw
-    # literal/object pools inside the temporary engine workspace.
-    files = output / "sources"
-    source_files = (
-        sum(1 for path in files.rglob("*.dart") if path.is_file()) if files.is_dir() else 0
-    )
-    if not source_files:
-        return {**result, "status": "failed", "diagnostic": "no_source_files"}
-    artifacts = ["sources"]
-    if (output / "summary.txt").is_file():
-        artifacts.append("summary.txt")
-    return {
-        **result,
-        "status": "complete" if tier == 3 else "partial",
-        "diagnostic": None if tier == 3 else "architecture_control_flow_only",
-        "source_files": source_files,
-        "artifacts": artifacts,
-        "methods_listed": exported.get("methods", 0) if type(exported.get("methods")) is int else 0,
-        "libraries_listed": (
-            exported.get("libraries", 0) if type(exported.get("libraries")) is int else 0
-        ),
-    }
+    # Keep time for a cheaper structure export, and isolate partial source output
+    # so a failed export cannot be included alongside the recovered artifact.
+    reserve = min(STRUCTURE_RECOVERY_SECONDS, max(0, deadline - time.monotonic()) / 4)
+    source_output = output.with_name(f"{output.name}-src")
+    try:
+        exported = _export_sources(engine, binary, source_output, cwd, deadline - reserve, tier)
+    except AnalysisError as error:
+        exported = {"status": "failed", "diagnostic": str(error)}
+    except OSError:
+        exported = {"status": "failed", "diagnostic": "source_output_unavailable"}
+    if exported["status"] != "failed":
+        for name in exported["artifacts"]:
+            (source_output / name).rename(output / name)
+        return {**result, **exported}
+
+    with suppress(OSError, AnalysisError):
+        recovered = _export_structure(engine, binary, output, cwd, deadline)
+        if recovered.get("structure_classes", 0):
+            return {
+                **result,
+                **recovered,
+                "format": "class_structure",
+                "diagnostic": exported["diagnostic"],
+            }
+    return {**result, **exported}
 
 
 def analyze_dart(libraries: list[tuple[str, str, Path]], output_dir: Path) -> dict:
@@ -390,7 +428,8 @@ def analyze_dart(libraries: list[tuple[str, str, Path]], output_dir: Path) -> di
         rank = {abi: priority for priority, abi in enumerate(OPERATIONS)}
         apps.sort(key=lambda item: (rank.get(item[0], len(rank)), item[1], item[2]))
         published_bytes = published_files = 0
-        for index, (abi, scope, member, binary) in enumerate(apps[:MAX_VARIANTS], start=1):
+        skipped = 0
+        for index, (abi, scope, member, binary) in enumerate(apps, start=1):
             evidence = {"split": scope or None, "member": member}
             group = {
                 "abi": abi,
@@ -422,6 +461,10 @@ def analyze_dart(libraries: list[tuple[str, str, Path]], output_dir: Path) -> di
                 if previous is not None:
                     previous["origins"].append(evidence)
                     continue
+                if len(discoveries) >= MAX_VARIANTS:
+                    skipped += 1
+                    continue
+                discoveries[(abi, sha256)] = group
                 label = f"variant-{index:02d}"
                 stage = temporary / label
                 analyzed = _variant(engine, binary, stage, temporary, deadline, tier)
@@ -449,12 +492,10 @@ def analyze_dart(libraries: list[tuple[str, str, Path]], output_dir: Path) -> di
                     published_files += count
                     analyzed["artifacts"] = [f"{label}/{name}" for name in artifacts]
                 group.update(analyzed)
-                discoveries[(abi, sha256)] = group
             except (OSError, AnalysisError) as error:
                 group.update(status="failed", diagnostic=str(error))
             variants.append(group)
 
-    skipped = max(0, len(apps) - MAX_VARIANTS)
     states = {item["status"] for item in variants}
     if states == {"complete"} and not skipped:
         result_status = "complete"

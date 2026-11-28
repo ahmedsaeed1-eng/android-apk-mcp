@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -59,6 +60,15 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 shutil.copyfile(source, inbox / source.name)
             (inbox / "invalid.apk").write_bytes(b"Not a zip or APK")
             (inbox / "readme.txt").write_text("Fixture directory", encoding="utf-8")
+            benchmark = {
+                "benchmarks": [
+                    {
+                        "name": "openExample",
+                        "metrics": {"timeToInitialDisplayMs": {"runs": [12, 8, 10]}},
+                    }
+                ]
+            }
+            (inbox / "benchmark.json").write_text(json.dumps(benchmark), encoding="utf-8")
 
             async with asyncio.timeout(35):
                 async with connect(library) as session:
@@ -78,6 +88,10 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
                         }.issubset(tools)
                     )
                     self.assertEqual((await self.call(session, "list_releases"))["total"], 0)
+                    measured = await self.call(
+                        session, "summarize_android_benchmark", filename="benchmark.json"
+                    )
+                    self.assertEqual(measured["benchmarks"][0]["metrics"][0]["median"], 10)
                     self.assertEqual(
                         await self.call(session, "list_inbox", limit=1, offset=1),
                         {

@@ -7,10 +7,12 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from . import __version__
 from ._paths import checkout_root
 from .adb_import import export_installed_apks, list_devices
 from .apk_library import ApkLibrary
 from .release_analysis import ReleaseAnalysis, analysis_engines
+from .runtime_benchmark import summarize_benchmark
 
 
 def default_library() -> Path:
@@ -36,7 +38,10 @@ def default_library() -> Path:
 def run(argv: list[str] | None = None) -> None:
     if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="MCP | Local Android APK library for developers")
+    parser = argparse.ArgumentParser(
+        prog="android-apk-mcp", description="Local Android APK analysis and MCP tools"
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "--library",
         type=Path,
@@ -60,6 +65,12 @@ def run(argv: list[str] | None = None) -> None:
     scan.add_argument("release_id")
     report = commands.add_parser("analysis-report", help="Read the latest state of an analysis")
     report.add_argument("analysis_id")
+    inputs = commands.add_parser("analysis-inputs", help="List APK analysis inputs and outcomes")
+    inputs.add_argument("analysis_id")
+    inputs.add_argument("--limit", type=int, default=50)
+    inputs.add_argument("--offset", type=int, default=0)
+    benchmark = commands.add_parser("runtime-report", help="Summarize AndroidX Benchmark JSON")
+    benchmark.add_argument("file", type=Path)
     reports = commands.add_parser("analyses", help="List analysis jobs")
     reports.add_argument("--limit", type=int, default=20)
     reports.add_argument("--offset", type=int, default=0)
@@ -93,6 +104,8 @@ def run(argv: list[str] | None = None) -> None:
             result = list_devices()
         elif args.command == "engines":
             result = analysis_engines()
+        elif args.command == "runtime-report":
+            result = summarize_benchmark(args.file.expanduser())
         else:
             store = ApkLibrary(args.library)
             if args.command in {
@@ -100,6 +113,7 @@ def run(argv: list[str] | None = None) -> None:
                 "analyze-device",
                 "analyze-apks",
                 "analysis-report",
+                "analysis-inputs",
                 "analyses",
             }:
                 analyses = ReleaseAnalysis(store)
@@ -111,6 +125,8 @@ def run(argv: list[str] | None = None) -> None:
                     result = analyses.start(release_id=args.release_id)
                 elif args.command == "analyses":
                     result = analyses.list(args.limit, args.offset)
+                elif args.command == "analysis-inputs":
+                    result = analyses.inputs(args.analysis_id, args.limit, args.offset)
                 else:
                     result = analyses.get(args.analysis_id)
             elif args.command == "import-device":

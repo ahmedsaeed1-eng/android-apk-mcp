@@ -5,15 +5,20 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from zipfile import ZipFile
 
 import test_mcp_lifecycle as lifecycle
+from test_apk_library import write_fixture
+
+from android_apk_mcp.android_manifest import inspect_manifest
 
 FLUTTER = lifecycle.PROJECT / "demo" / "flutter" / "out" / "flutter-arm64.apk"
 
 
 class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(
-        FLUTTER.is_file(), "Build the signed Flutter fixture with scripts/build-flutter-demo"
+        FLUTTER.is_file() and lifecycle.FIXTURES[0].is_file(),
+        "Build the signed Flutter and Java fixtures with the scripts in scripts/",
     )
     async def test_mcp_runs_both_engines_and_persists_a_bound_local_report(self):
         # The Windows sandbox's redirected Temp path can make decompiler
@@ -25,12 +30,25 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
             inbox = root / "inbox"
             inbox.mkdir()
             shutil.copyfile(FLUTTER, inbox / FLUTTER.name)
+            feature = inbox / "feature.apk"
+            with ZipFile(FLUTTER) as base:
+                manifest = inspect_manifest(base.read("AndroidManifest.xml"))
+            write_fixture(
+                feature,
+                package=manifest["package"],
+                version=manifest["version_code"],
+                split="feature",
+            )
+            with ZipFile(lifecycle.FIXTURES[0]) as demo, ZipFile(feature, "a") as apk:
+                apk.writestr("classes.dex", demo.read("classes.dex"))
             call = lifecycle.McpLifecycleTests.call
             async with lifecycle.connect(root) as session:
                 engines = await call(self, session, "check_analysis_engines")
                 if engines["dex"]["status"] != "available" or not engines["dart"]["available"]:
                     self.skipTest("Set up both local analysis engines")
-                release = await call(self, session, "import_release", filenames=[FLUTTER.name])
+                release = await call(
+                    self, session, "import_release", filenames=[FLUTTER.name, feature.name]
+                )
                 job = await call(self, session, "start_analysis", release_id=release["id"])
                 self.assertEqual(job["status"], "queued")
                 report = await call(self, session, "get_analysis", analysis_id=job["id"])
@@ -42,7 +60,10 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(report["release_id"], release["id"])
                 self.assertEqual(report["stages"]["dart"]["status"], "complete")
                 self.assertGreater(report["stages"]["dex"]["source_files"], 0)
-                self.assertEqual(report["code_inputs"], {"staged": 3, "total": 3})
+                self.assertEqual(report["code_inputs"], {"staged": 4, "total": 4})
+                self.assertEqual(report["native_inputs"], {"staged": 2, "total": 2})
+                self.assertEqual(report["stages"]["native"]["status"], "complete")
+                self.assertEqual(report["stages"]["resources"]["status"], "complete")
                 variant = report["stages"]["dart"]["variants"][0]
                 self.assertEqual(variant["abi"], "arm64-v8a")
                 self.assertTrue(variant["verification"]["accepted"])
@@ -65,6 +86,18 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
                     {entry["member"] for entry in evidence["code_inputs"]},
                     {"classes.dex", "lib/arm64-v8a/libapp.so", "lib/arm64-v8a/libflutter.so"},
                 )
+                inputs = await call(self, session, "list_analysis_inputs", analysis_id=job["id"])
+                dex_inputs = [item for item in inputs["inputs"] if item["kind"] == "dex"]
+                self.assertEqual({item["split"] for item in dex_inputs}, {None, "feature"})
+                self.assertEqual({item["member"] for item in dex_inputs}, {"classes.dex"})
+                self.assertEqual(len({item["input_file"] for item in dex_inputs}), 2)
+                self.assertEqual(len({item["apk_sha256"] for item in dex_inputs}), 2)
+                self.assertTrue(all(item["artifact_count"] > 0 for item in dex_inputs))
+                page = await call(
+                    self, session, "list_analysis_inputs", analysis_id=job["id"], limit=2, offset=1
+                )
+                self.assertEqual(page["total"], inputs["total"])
+                self.assertEqual(page["inputs"], inputs["inputs"][1:3])
                 self.assertTrue(
                     any(
                         "allocationRemainder" in file.read_text(encoding="utf-8")

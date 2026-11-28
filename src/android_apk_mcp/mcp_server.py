@@ -7,6 +7,7 @@ from mcp.types import ToolAnnotations
 from .adb_import import list_devices
 from .apk_library import ApkLibrary
 from .release_analysis import ReleaseAnalysis, analysis_engines
+from .runtime_benchmark import summarize_benchmark
 
 
 def create_server(root: Path) -> FastMCP:
@@ -116,6 +117,19 @@ def create_server(root: Path) -> FastMCP:
     def get_analysis(analysis_id: str) -> dict[str, Any]:
         """Read the job state or completed analysis summary with paths to local artifacts."""
         return analyses.get(analysis_id)
+
+    @server.tool(annotations=read)
+    def list_analysis_inputs(analysis_id: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        """List the original split, member, and analysis outcome for each APK input."""
+        return analyses.inputs(analysis_id, limit, offset)
+
+    @server.tool(annotations=read)
+    def summarize_android_benchmark(filename: str) -> dict[str, Any]:
+        """Summarize an AndroidX Benchmark JSON export placed in the local inbox."""
+        path = library.inbox_path(filename)
+        if path.suffix.lower() != ".json":
+            raise ValueError("Select an AndroidX Benchmark .json file from the inbox.")
+        return summarize_benchmark(path)
 
     @server.tool(annotations=read)
     def list_analyses(limit: int = 20, offset: int = 0) -> dict[str, Any]:

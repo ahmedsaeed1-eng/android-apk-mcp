@@ -17,11 +17,13 @@
 [![SHA-256 verification](https://img.shields.io/badge/Integrity-SHA--256-0B7784?style=flat-square)](#analyze-an-apk-or-a-device)
 [![DEX via JADX](https://img.shields.io/badge/DEX-JADX-286B96?style=flat-square)](#optional-analysis-engines)
 [![Flutter AOT via Jadart](https://img.shields.io/badge/Flutter%20AOT-Jadart-096A9E?style=flat-square&logo=flutter&logoColor=white)](#optional-analysis-engines)
+[![Android resources](https://img.shields.io/badge/Resources-compiled%20XML-276C82?style=flat-square)](#analysis-output)
+[![Native ELF](https://img.shields.io/badge/Native-ELF%20inventory-5C5484?style=flat-square)](#analysis-output)
 [![JSON reports](https://img.shields.io/badge/Reports-JSON-546581?style=flat-square)](#analysis-output)
 [![Ruff](https://img.shields.io/badge/Lint-Ruff-62479A?style=flat-square&logo=ruff&logoColor=white)](.github/workflows/ci.yml)
 [![Black](https://img.shields.io/badge/Format-Black-343A46?style=flat-square)](.github/workflows/ci.yml)
 
-Android APK MCP is a local library and static analyzer for Android release packages. It archives a base APK and its installed splits, verifies their SHA-256 hashes, and compares versions. The CLI and MCP server can copy APK installation files from an authorized Android device and run JADX and Jadart against them.
+Android APK MCP archives, compares, and analyzes Android releases locally. The CLI and MCP server can copy a base APK and every installed split for a selected package from an authorized Android device. The analysis recovers supported DEX and Flutter AOT output, decodes compiled Android resources, and inventories native ELF libraries.
 
 ## Install
 
@@ -61,9 +63,10 @@ android-apk-mcp engines
 android-apk-mcp analyze-apks base.apk split_config.arm64_v8a.apk
 android-apk-mcp devices
 android-apk-mcp analyze-device org.example.app --serial DEVICE_SERIAL
+android-apk-mcp analysis-inputs ANALYSIS_ID --limit 25
 ```
 
-For direct import, connect the Android device, enable USB debugging, and approve the normal Android prompt. With one connected device, the serial is optional. The import copies the base APK and the splits Android reports as installed for the selected package. Use packages that you own or have permission to analyze.
+For direct import, connect the Android device, enable USB debugging, and approve the normal Android prompt. With one connected device, the serial is optional. Import verifies that every installed APK still belongs to the same installation and checks each copied file's length. Use packages that you own or have permission to analyze.
 
 Use `import`, `list`, `compare`, and `export` to work with archived versions. Set `--library` before the command or set `ANDROID_APK_MCP_LIBRARY` to choose a storage directory. Editable installs use the checkout's `data/` directory. Wheels and other regular installs use a per-user directory.
 
@@ -93,7 +96,26 @@ The engines process APK contents on your computer. See [Third-party components](
 
 ### Analysis output
 
-The analysis directory contains `report.json`, an APK and Manifest inventory, and the local engine outputs. Reports link each input to its archive hash and identify the analysis status. JADX keeps Java and fallback output in separate folders. Jadart can produce approximate Dart from supported Flutter AOT snapshots. Decompiled output is a reconstruction. Runtime behavior and native libraries outside the supported stages are outside the report scope.
+The analysis directory contains `report.json`, an inventory, and artifacts tied to the original APK hash, split, and member.
+
+| Input | Output |
+| --- | --- |
+| DEX | Reconstructed Java and separate low-level fallback files from JADX |
+| Flutter AOT | Approximate Dart or verified class structure from Jadart |
+| Compiled Android resources | Decoded manifests, resource tables and resource files by split |
+| Native libraries | ELF architecture, load segments, sections and shared-library dependencies |
+
+Inspect each stage status to see which inputs were recovered and which hit format, tool, or resource limits. Static reconstruction cannot recover the original source exactly. Native reports describe ELF structure and dependencies.
+
+### Runtime measurements
+
+For an app you can build and benchmark, run [Jetpack Macrobenchmark](https://developer.android.com/topic/performance/benchmarking/macrobenchmark-overview) and pass the exported benchmark JSON to the CLI:
+
+```sh
+android-apk-mcp runtime-report benchmarkData.json
+```
+
+The summary includes metric ranges and medians from recorded runs. You can also put the JSON in the local inbox and use `summarize_android_benchmark` through MCP.
 
 ## Connect an MCP client
 
@@ -133,6 +155,8 @@ Add the entry under `mcpServers` in the Claude Desktop configuration. An absolut
 | `compare_releases` | Compare APK hashes, permissions, components, splits and entry metadata |
 | `check_analysis_engines`, `list_android_devices` | Check local engine and device availability |
 | `start_analysis`, `start_device_analysis`, `get_analysis`, `list_analyses` | Start and track analysis jobs |
+| `list_analysis_inputs` | Page through input provenance and stage results |
+| `summarize_android_benchmark` | Read metrics from an AndroidX Benchmark JSON export |
 | `record_behavior`, `implementation_brief` | Save developer observations and summarize a release |
 
 Place APKs in the library's `inbox/` for MCP imports. An analysis start returns an ID. Read its progress with `get_analysis`; completed results include paths to generated artifacts.

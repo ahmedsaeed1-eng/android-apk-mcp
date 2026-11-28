@@ -176,11 +176,12 @@ def _run_jadx(
     file_budget: int,
     *,
     fallback: bool = False,
+    resource_only: bool = False,
 ) -> tuple[int | None, str | None]:
     env = _engine_environment(work)
     command = [
         *_java_command(java, jar, work),
-        "--no-res",
+        "--no-src" if resource_only else "--no-res",
         "--threads-count",
         "2",
         "--log-level",
