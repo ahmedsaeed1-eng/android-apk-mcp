@@ -216,7 +216,7 @@ jobs:
                       await session.initialize()
                       names = {tool.name for tool in (await session.list_tools()).tools}
                       assert {
-                          "import_release", "start_device_analysis", "get_analysis",
+                          "import_release", "start_device_analysis", "get_analysis", "decompile",
                           "list_analysis_inputs", "summarize_android_benchmark",
                           "decode_dex_method", "decode_arm64_function", "decode_android_xml",
                       } <= names

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+### Static project inventory
+
+- Add `decompile` to the CLI and MCP. It builds a local project tree from a base APK and its splits, with an index, coverage report, and SHA-256 artifact manifest.
+- Inventory compiled `resources.arsc` definitions by resource ID, qualified name, and configuration.
+- Link DEX methods to register IR and normal control-flow graphs. Report bodyless methods, incomplete recovery, and analysis limits.
+- Use the schema 2 project directory `<library>/projects-v2/<release-id>/` and verify the archived APKs and output hashes before reuse.
+- Record the remaining coverage limits. Java and Smali reconciliation and exception control flow are outside the unified inventory.
+
+### Publishing
+
+- Compare the public PyPI wheel and source distribution with the GitHub release checksums before registering the server in the MCP Registry.
+
 ## 0.3.0
 
 ### Code and resource analysis
