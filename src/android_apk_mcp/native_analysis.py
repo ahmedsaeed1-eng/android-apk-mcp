@@ -3,30 +3,27 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import struct
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from pathlib import Path
-from typing import BinaryIO, NamedTuple
+
+from .elf_identity import (
+    ABI_MACHINES,
+    PT_LOAD,
+    ElfError,
+    ElfReader,
+    Program,
+    Section,
+    read_build_id,
+    read_elf_tables,
+)
 
 MACHINES = {3: "x86", 8: "MIPS", 40: "ARM", 62: "x86-64", 183: "AArch64", 243: "RISC-V"}
-ABI_MACHINES = {
-    "armeabi": (32, 40),
-    "armeabi-v7a": (32, 40),
-    "arm64-v8a": (64, 183),
-    "mips": (32, 8),
-    "mips64": (64, 8),
-    "x86": (32, 3),
-    "x86_64": (64, 62),
-    "riscv64": (64, 243),
-}
 ELF_TYPES = {0: "ET_NONE", 1: "ET_REL", 2: "ET_EXEC", 3: "ET_DYN", 4: "ET_CORE"}
 NATIVE_MEMBER = re.compile(r"lib/([^/]+)/[^/]+\.so")
 MAX_LIBRARIES = 512
-MAX_PROGRAMS = 1024
-MAX_SECTIONS = 4096
 MAX_DYNAMIC_ENTRIES = 4096
 MAX_STRING_TABLE = 4 * 1024**2
 MAX_STRING = 4096
@@ -36,66 +33,9 @@ MAX_ARTIFACT_BYTES = 4 * 1024**2
 MAX_TOTAL_BYTES = 32 * 1024**2
 TOTAL_TIMEOUT_SECONDS = 60
 
-PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
+PT_DYNAMIC, PT_INTERP = 2, 3
 DT_NULL, DT_NEEDED, DT_STRTAB, DT_STRSZ, DT_SONAME = 0, 1, 5, 10, 14
 SHT_SYMTAB, SHT_STRTAB, SHT_NOBITS, SHT_DYNSYM = 2, 3, 8, 11
-EXTENDED_INDEX = 0xFFFF
-
-
-class ElfError(ValueError):
-    """An ELF structure is incomplete or exceeds a bounded read."""
-
-
-class Program(NamedTuple):
-    type: int
-    flags: int
-    offset: int
-    address: int
-    file_size: int
-    memory_size: int
-    alignment: int
-
-
-class Section(NamedTuple):
-    name_offset: int
-    type: int
-    flags: int
-    address: int
-    offset: int
-    size: int
-    link: int
-    info: int
-    alignment: int
-    entry_size: int
-
-
-class ElfReader:
-    def __init__(self, stream: BinaryIO):
-        self.stream = stream
-        self.size = os.fstat(stream.fileno()).st_size
-
-    def check_range(self, offset: int, size: int) -> None:
-        if not 0 <= offset <= self.size or not 0 <= size <= self.size - offset:
-            raise ElfError("ELF metadata points outside the file.")
-
-    def read(self, offset: int, size: int) -> bytes:
-        self.check_range(offset, size)
-        self.stream.seek(offset)
-        data = self.stream.read(size)
-        if len(data) != size:
-            raise ElfError("ELF file ended while reading metadata.")
-        return data
-
-    def entries(
-        self, offset: int, count: int, stride: int, layout: struct.Struct, limit: int
-    ) -> Iterator[tuple[int, ...]]:
-        if not count:
-            return
-        if count > limit or stride < layout.size or not offset:
-            raise ElfError("ELF table exceeds the supported entry count or has an invalid layout.")
-        self.check_range(offset, count * stride)
-        for index in range(count):
-            yield layout.unpack(self.read(offset + index * stride, layout.size))
 
 
 def _string(data: bytes, offset: int) -> str:
@@ -217,60 +157,8 @@ def _read_elf(path: Path, abi: str | None) -> dict:
         raise ElfError("Expected a staged regular library file.")
     with path.open("rb") as stream:
         reader = ElfReader(stream)
-        ident = reader.read(0, 16)
-        if (
-            ident[:4] != b"\x7fELF"
-            or ident[4] not in (1, 2)
-            or ident[5] not in (1, 2)
-            or ident[6] != 1
-        ):
-            raise ElfError("Expected a standard ELF identification header.")
-
-        bits = 64 if ident[4] == 2 else 32
-        order = "<" if ident[5] == 1 else ">"
-        header = struct.Struct(order + ("HHIQQQIHHHHHH" if bits == 64 else "HHIIIIIHHHHHH"))
-        (
-            kind,
-            machine,
-            version,
-            _entry,
-            phoff,
-            shoff,
-            _flags,
-            ehsize,
-            phsize,
-            phcount,
-            shsize,
-            shcount,
-            names_index,
-        ) = header.unpack(reader.read(16, header.size))
-        if version != 1 or ehsize < 16 + header.size or ehsize > reader.size:
-            raise ElfError("ELF file header size or version is invalid.")
-
-        sh_layout = struct.Struct(order + ("IIQQQQIIQQ" if bits == 64 else "IIIIIIIIII"))
-        if (not shcount and shoff) or names_index == EXTENDED_INDEX or phcount == EXTENDED_INDEX:
-            first = Section(*next(reader.entries(shoff, 1, shsize, sh_layout, MAX_SECTIONS)))
-            shcount = shcount or first.size
-            names_index = first.link if names_index == EXTENDED_INDEX else names_index
-            phcount = first.info if phcount == EXTENDED_INDEX else phcount
-        sections = [
-            Section(*entry)
-            for entry in reader.entries(shoff, shcount, shsize, sh_layout, MAX_SECTIONS)
-        ]
-
-        ph_layout = struct.Struct(order + ("IIQQQQQQ" if bits == 64 else "IIIIIIII"))
-        programs = []
-        for entry in reader.entries(phoff, phcount, phsize, ph_layout, MAX_PROGRAMS):
-            if bits == 64:
-                tag, flags, offset, address, _physical, files, memory, alignment = entry
-            else:
-                tag, offset, address, _physical, files, memory, flags, alignment = entry
-            if files:
-                reader.check_range(offset, files)
-            if tag == PT_LOAD and memory < files:
-                raise ElfError("ELF load segment is smaller in memory than on disk.")
-            programs.append(Program(tag, flags, offset, address, files, memory, alignment))
-
+        tables = read_elf_tables(reader)
+        bits, order, machine, kind, programs, sections, names_index = tables
         interp = next((entry for entry in programs if entry.type == PT_INTERP), None)
         interpreter = None
         if interp is not None:
@@ -281,6 +169,7 @@ def _read_elf(path: Path, abi: str | None) -> dict:
         expected = ABI_MACHINES.get(abi)
         return {
             "bytes": reader.size,
+            **read_build_id(reader, tables),
             "abi": abi,
             "abi_matches": (expected == (bits, machine) and order == "<") if expected else None,
             "elf_class": bits,
@@ -290,7 +179,7 @@ def _read_elf(path: Path, abi: str | None) -> dict:
             "binary_type": ELF_TYPES.get(kind, f"ET_{kind}"),
             "interpreter": interpreter,
             "load_segments": [item._asdict() for item in programs if item.type == PT_LOAD],
-            "section_table_present": bool(shcount),
+            "section_table_present": bool(sections),
             "sections": section_metadata,
             "dynamic": _dynamic(reader, programs, order, bits),
             "symbols": symbols,
@@ -335,6 +224,8 @@ def analyze_native(libraries: list[tuple[str, str, Path]], output_dir: Path) -> 
         result.update(
             status="complete",
             abi=detail["abi"],
+            build_id=detail["build_id"],
+            build_id_status=detail["build_id_status"],
             elf_class=detail["elf_class"],
             machine=detail["machine"],
             artifact=filename,

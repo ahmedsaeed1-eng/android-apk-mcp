@@ -196,6 +196,31 @@ android-apk-mcp analyze RELEASE_ID --smali
 
 The JAR must match the release SHA-256. Apktool receives staged DEX entries and publishes Smali by split. In Codex or Claude Desktop, pass `include_smali: true` to `start_analysis`.
 
+### Diagnose a native crash and inspect a local runtime trace
+
+Import the base APK and matching splits, then use the returned release ID with a text backtrace captured from that build. If you kept the unstripped ELF from your build, pass it to recover available source lines.
+
+```sh
+android-apk-mcp import base.apk split_config.arm64_v8a.apk
+android-apk-mcp native-backtrace RELEASE_ID tombstone.txt --debug-file libexample.so
+android-apk-mcp performance-trace trace.json --limit 10
+```
+
+The backtrace reader matches the ELF-relative program counter to a packaged library using its GNU build ID. It reports missing and ambiguous evidence per frame. The offline native symbol browser preserves raw linkage names and displays readable C++ names for supported Itanium encodings.
+
+The trace reader accepts a Chrome Trace Event JSON export (an event array or a `traceEvents` object). It summarizes completed duration events in microseconds and preserves separate process and thread identities. The numbers describe the recorded spans. A Perfetto binary trace must be exported to supported JSON before using this command.
+
+To inspect a running app on an authorized Android device, request recent UI frame timings. The tool reads Android's per-package graphics statistics. It can also summarize a previously saved report offline.
+
+```sh
+android-apk-mcp frame-timings --package com.example.app
+android-apk-mcp frame-timings --file framestats.txt
+```
+
+The corresponding MCP tools are `get_android_frame_timings` and `summarize_android_frame_timings`. Coverage depends on which UI frames Android recorded for the app.
+
+For MCP, place the inputs in the local inbox and call `correlate_native_backtrace` or `summarize_performance_trace`. Both tools read local files.
+
 ### Review a release you maintain
 
 ```sh

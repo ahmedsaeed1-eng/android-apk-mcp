@@ -60,6 +60,66 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(result.structuredContent, dict, name)
         return result.structuredContent
 
+    async def test_native_diagnostics_use_inbox_and_do_not_echo_trace_payloads(self):
+        from test_apk_library import write_fixture
+
+        with tempfile.TemporaryDirectory() as temporary:
+            library = Path(temporary)
+            inbox = library / "inbox"
+            inbox.mkdir()
+            write_fixture(inbox / "fixture.apk")
+            (inbox / "crash.txt").write_text(
+                "#00 pc 00001234 /data/app/private-id/lib/arm64/libscene.so (BuildId: aabbccdd)",
+                encoding="utf-8",
+            )
+            (inbox / "trace.json").write_text(
+                json.dumps(
+                    {
+                        "traceEvents": [
+                            {
+                                "ph": "X",
+                                "name": "Layout",
+                                "ts": 2,
+                                "dur": 12,
+                                "tid": 1,
+                                "pid": 10,
+                                "args": {"session": "private-id"},
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            async with connect(library) as session:
+                release = await self.call(session, "import_release", filenames=["fixture.apk"])
+                report = await self.call(
+                    session,
+                    "correlate_native_backtrace",
+                    release_id=release["id"],
+                    filename="crash.txt",
+                )
+                self.assertEqual(report["parsed_frames"], 1)
+                self.assertEqual(report["resolved_frames"], 0)
+                self.assertNotIn("private-id", json.dumps(report))
+                trace = await self.call(
+                    session, "summarize_performance_trace", filename="trace.json"
+                )
+                self.assertEqual(trace["hotspots"][0]["exclusive_us"], 12)
+                self.assertNotIn("private-id", json.dumps(trace))
+                for tool, args in (
+                    (
+                        "correlate_native_backtrace",
+                        {
+                            "release_id": release["id"],
+                            "filename": "crash.txt",
+                            "debug_filenames": ["../x"],
+                        },
+                    ),
+                    ("summarize_performance_trace", {"filename": "../trace.json"}),
+                ):
+                    rejected = await session.call_tool(tool, args)
+                    self.assertTrue(rejected.isError)
+
     async def test_portable_profile_and_mapping_via_stdio(self):
         from test_dex_call_targets import invoking_fixture
         from test_project_decompile import write_apk

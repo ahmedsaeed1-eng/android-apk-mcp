@@ -3,6 +3,7 @@
 | Component | Role | Source |
 | --- | --- | --- |
 | MCP Python SDK | MCP protocol and stdio transport | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) |
+| pyelftools | Read matching ELF/DWARF debug information for native crash diagnostics | [pyelftools](https://github.com/eliben/pyelftools) |
 | JADX | Optional DEX analysis engine | [Official CLI distribution v1.5.6](https://github.com/skylot/jadx/releases/tag/v1.5.6) |
 | Apktool | Optional Smali disassembly engine | [Official release v3.0.3](https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3) |
 | Jadart | Optional Flutter AOT analysis engine | [Pinned Python source](https://github.com/IR0NBYTE/Jadart/tree/ad51958555a3aea1c65315eaa883f30effccc40a/framework) |

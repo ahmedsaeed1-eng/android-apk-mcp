@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- Inspect GNU ELF build IDs and display supported C++ symbols by namespace and parameter type in portable native reports.
+- Correlate Android native backtraces with packaged libraries and matching developer-provided debug ELF files.
+- Measure recent UI frame timings on an authorized Android device using the platform graphics service, or read a saved report offline.
+- Summarize timing hotspots by thread from local Chrome Trace Event JSON recordings in the CLI and MCP.
+
 ## 0.7.0
 
 - Add a per-user Windows Setup.exe and automatic Python bootstrap for source installs.

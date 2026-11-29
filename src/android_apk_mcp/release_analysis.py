@@ -223,6 +223,74 @@ class ReleaseAnalysis:
         state.update(changes, updated_at=now())
         write_json(self._run_path(state["id"]) / "report.json", state)
 
+    @staticmethod
+    def _stage_member(apk: ZipFile, member: str, local: Path, size_limit: int) -> int:
+        try:
+            entry = apk.getinfo(member)
+            if entry.file_size > size_limit:
+                raise ValueError("The selected member exceeds the reader size limit.")
+            size = 0
+            with apk.open(entry) as source, local.open("xb") as output:
+                while block := source.read(CHUNK):
+                    size += len(block)
+                    if size > entry.file_size:
+                        raise ValueError("The member size does not match its archive.")
+                    output.write(block)
+            if size != entry.file_size:
+                raise ValueError("The member size does not match its archive.")
+            return size
+        except (
+            BadZipFile,
+            EOFError,
+            KeyError,
+            lzma.LZMAError,
+            NotImplementedError,
+            RuntimeError,
+            zlib.error,
+        ) as error:
+            raise ValueError("The selected member could not be read.") from error
+
+    def native_backtrace(self, release_id: str, tombstone: Path, debug_files: list[Path]) -> dict:
+        from .native_backtrace import correlate_native_backtrace, referenced_libraries
+
+        if not tombstone.is_file() or tombstone.is_symlink():
+            raise ValueError("Choose a regular UTF-8 native backtrace file.")
+        with tombstone.open("rb") as stream:
+            raw = stream.read(4 * 1024**2 + 1)
+        if len(raw) > 4 * 1024**2:
+            raise ValueError("Native backtrace input exceeds 4 MiB.")
+        text = raw.decode("utf-8-sig")
+        names = referenced_libraries(text)
+        release = self.library._load(release_id)
+        used = 0
+        libraries = []
+        with tempfile.TemporaryDirectory(dir=self.root, prefix="native-trace-") as directory:
+            for split, part in release["parts"].items():
+                members = sorted(
+                    member
+                    for member in part["entries"]
+                    if member.rsplit("/", 1)[-1] in names and NATIVE.fullmatch(member)
+                )
+                if not members:
+                    continue
+                if len(libraries) + len(members) > 128:
+                    raise ValueError(
+                        "More than 128 packaged native libraries match this backtrace."
+                    )
+                with self._verified_archive(part["sha256"]) as (apk, _):
+                    for member in members:
+                        path = Path(directory) / f"{len(libraries)}.so"
+                        used += self._stage_member(
+                            apk, member, path, min(MAX_INPUT, MAX_NATIVE_STAGED - used)
+                        )
+                        libraries.append((split, member, path))
+            report = correlate_native_backtrace(text, libraries, debug_files=debug_files)
+        return {
+            **report,
+            "release_id": release_id,
+            "backtrace_sha256": hashlib.sha256(raw).hexdigest(),
+        }
+
     @contextmanager
     def _archived_member(self, release_id: str, split: str | None, member: str, size_limit: int):
         release = self.library._load(release_id)
@@ -232,30 +300,8 @@ class ReleaseAnalysis:
         digest = part["sha256"]
         with tempfile.TemporaryDirectory(dir=self.root, prefix="decode-") as directory:
             local = Path(directory) / "input"
-            try:
-                with self._verified_archive(digest) as (apk, _):
-                    entry = apk.getinfo(member)
-                    if entry.file_size > size_limit:
-                        raise ValueError("The selected member exceeds the reader size limit.")
-                    read = 0
-                    with apk.open(entry) as source, local.open("xb") as stream:
-                        while block := source.read(CHUNK):
-                            read += len(block)
-                            if read > entry.file_size:
-                                raise ValueError("The member size does not match its archive.")
-                            stream.write(block)
-                    if read != entry.file_size:
-                        raise ValueError("The member size does not match its archive.")
-            except (
-                BadZipFile,
-                EOFError,
-                KeyError,
-                lzma.LZMAError,
-                NotImplementedError,
-                RuntimeError,
-                zlib.error,
-            ) as error:
-                raise ValueError("The selected member could not be read.") from error
+            with self._verified_archive(digest) as (apk, _):
+                self._stage_member(apk, member, local, size_limit)
             yield local, {
                 "release_id": release_id,
                 "split": split or None,
@@ -392,8 +438,12 @@ class ReleaseAnalysis:
             if hashlib.file_digest(raw, "sha256").hexdigest() != digest:
                 raise ValueError("Archived APK SHA-256 does not match its release record.")
             raw.seek(0)
-            with ZipFile(raw) as apk:
-                yield apk, raw
+            try:
+                archive = ZipFile(raw)
+            except BadZipFile as error:
+                raise ValueError("The archived APK is not a readable ZIP file.") from error
+            with archive:
+                yield archive, raw
 
     def _selected_inputs(self, release: dict, directory: Path) -> AnalysisInputs:
         result = AnalysisInputs()

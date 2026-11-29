@@ -173,6 +173,38 @@ def create_server(root: Path) -> FastMCP:
         return scan_source(library.inbox_path(filename))
 
     @server.tool(annotations=read)
+    def correlate_native_backtrace(
+        release_id: str, filename: str, debug_filenames: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Match a local Android tombstone to packaged ELF libraries and developer-supplied symbols in the inbox."""
+        return analyses.native_backtrace(
+            release_id,
+            library.inbox_path(filename),
+            [library.inbox_path(item) for item in (debug_filenames or [])],
+        )
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True))
+    def get_android_frame_timings(package: str, serial: str | None = None) -> dict[str, Any]:
+        """Read recent UI frame timings for an explicit package on an authorized Android device."""
+        from .frame_timings import capture_frame_timings
+
+        return capture_frame_timings(package, serial)
+
+    @server.tool(annotations=read)
+    def summarize_android_frame_timings(filename: str) -> dict[str, Any]:
+        """Read a saved Android gfxinfo framestats report from the local inbox."""
+        from .frame_timings import read_frame_timings
+
+        return read_frame_timings(library.inbox_path(filename))
+
+    @server.tool(annotations=read)
+    def summarize_performance_trace(filename: str, limit: int = 25) -> dict[str, Any]:
+        """Summarize timings from a locally recorded Chrome Trace Event JSON file in the inbox."""
+        from .performance_trace import summarize_performance_trace as summarize
+
+        return summarize(library.inbox_path(filename), limit)
+
+    @server.tool(annotations=read)
     def list_analyses(limit: int = 20, offset: int = 0) -> dict[str, Any]:
         """List recent analysis jobs with their release IDs and status."""
         return analyses.list(limit, offset)

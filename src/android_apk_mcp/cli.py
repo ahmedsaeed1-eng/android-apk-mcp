@@ -129,6 +129,31 @@ def run(argv: list[str] | None = None) -> None:
     reports = commands.add_parser("analyses", help="List analysis jobs")
     reports.add_argument("--limit", type=int, default=20)
     reports.add_argument("--offset", type=int, default=0)
+    frames = commands.add_parser(
+        "frame-timings",
+        help="Measure recent Android UI frames on an authorized device or read a saved gfxinfo report",
+    )
+    frame_input = frames.add_mutually_exclusive_group(required=True)
+    frame_input.add_argument("--package", help="Android package on the connected device")
+    frame_input.add_argument("--file", type=Path, help="Saved gfxinfo framestats report")
+    frames.add_argument("--serial", help="Select a connected Android device")
+    trace = commands.add_parser(
+        "performance-trace", help="Summarize locally recorded Chrome Trace Event timings"
+    )
+    trace.add_argument("file", type=Path)
+    trace.add_argument("--limit", type=int, default=25)
+    backtrace = commands.add_parser(
+        "native-backtrace", help="Match an Android crash backtrace to an archived APK release"
+    )
+    backtrace.add_argument("release_id")
+    backtrace.add_argument("file", type=Path)
+    backtrace.add_argument(
+        "--debug-file",
+        action="append",
+        type=Path,
+        default=[],
+        help="Matching unstripped ELF or separate debug ELF (repeatable)",
+    )
     setup = commands.add_parser("setup-engines", help="Install and verify the analysis engines")
     setup.add_argument("--only", choices=("jadx", "jadart", "apktool", "adb"))
     setup.add_argument("--jadx-jar", type=Path, help="Use a local copy of the pinned JADX JAR")
@@ -171,6 +196,25 @@ def run(argv: list[str] | None = None) -> None:
                 parser.exit(1)
         elif args.command == "engines":
             result = analysis_engines()
+        elif args.command == "frame-timings":
+            from .frame_timings import capture_frame_timings, read_frame_timings
+
+            if args.file is not None:
+                if args.serial is not None:
+                    parser.error("--serial is only available with --package")
+                result = read_frame_timings(args.file.expanduser())
+            else:
+                result = capture_frame_timings(args.package, args.serial)
+        elif args.command == "performance-trace":
+            from .performance_trace import summarize_performance_trace
+
+            result = summarize_performance_trace(args.file.expanduser(), args.limit)
+        elif args.command == "native-backtrace":
+            result = ReleaseAnalysis(ApkLibrary(args.library)).native_backtrace(
+                args.release_id,
+                args.file.expanduser(),
+                [path.expanduser() for path in args.debug_file],
+            )
         elif args.command == "runtime-report":
             result = summarize_benchmark(args.file.expanduser())
         elif args.command == "review-source":
