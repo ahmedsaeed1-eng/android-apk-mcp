@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .dex_ssa import register_effects
+
 COMPARISONS = ("==", "!=", "<", ">=", ">", "<=")
 ARITHMETIC = {
     "add": "+",
@@ -180,6 +182,11 @@ def lift_method(method: dict) -> dict:
         }
     offsets = {row["offset"] for row in rows}
     leaders = {rows[0]["offset"]}
+    regions = method.get("exception_regions", ())
+    handlers = method.get("exception_handlers", ())
+    for region in regions:
+        leaders.update((region["start"], region["end"]))
+    leaders.update(catch["target"] for handler in handlers for catch in handler["catches"])
     endpoints = {}
     for index, row in enumerate(rows):
         endpoint = row["offset"] + row["width"]
@@ -198,6 +205,7 @@ def lift_method(method: dict) -> dict:
     lifted = 0
     last = None
     missing_targets = set()
+    region_index = 0
     for row in rows:
         offset = row["offset"]
         if offset in leaders:
@@ -206,11 +214,21 @@ def lift_method(method: dict) -> dict:
                     _label(target) for target in endpoints[last][0] if target in offsets
                 ]
             block = {"label": _label(offset), "instructions": []}
+            while region_index < len(regions) and regions[region_index]["end"] <= offset:
+                region_index += 1
+            if region_index < len(regions) and regions[region_index]["start"] <= offset:
+                block["exception_handler_offset"] = regions[region_index]["handler_offset"]
             blocks.append(block)
         text = _statement(row)
         if text is not None:
             lifted += 1
         instruction = {"offset": offset, "kind": "lifted" if text is not None else "bytecode"}
+        instruction["opcode"] = row["opcode"]
+        effects = register_effects(row)
+        if effects is not None and all(
+            reg < method.get("registers", 65_536) for reg in (*effects["reads"], *effects["writes"])
+        ):
+            instruction["register_effects"] = effects
         instruction["text"] = text or f"{row['mnemonic']} " + " ".join(
             f"{value:04x}" for value in row["units"]
         )
@@ -228,8 +246,8 @@ def lift_method(method: dict) -> dict:
     limitations = []
     if lifted < len(rows):
         limitations.append("Instruction forms outside the lifter remain as bytecode.")
-    if method.get("tries_size"):
-        limitations.append("The graph covers normal control flow. Exception edges are unavailable.")
+    if method.get("tries_size") and method.get("exception_table_status") != "complete":
+        limitations.append("Exception handling could not be fully verified for this method.")
     if missing_targets:
         limitations.append("Some branch targets are outside the decoded instruction range.")
     if any(row.get("switch_case_count", 0) > len(row.get("switch_cases", ())) for row in rows):
@@ -241,6 +259,11 @@ def lift_method(method: dict) -> dict:
         "instructions": len(rows),
         "lifted": lifted,
         "blocks": blocks,
+        **{
+            key: method[key]
+            for key in ("exception_table_status", "exception_regions", "exception_handlers")
+            if key in method
+        },
         "unresolved_targets": sorted(missing_targets),
         "limitations": limitations,
     }

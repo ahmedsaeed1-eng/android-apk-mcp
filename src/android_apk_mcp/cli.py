@@ -41,7 +41,7 @@ def run(argv: list[str] | None = None) -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(
         prog="android-apk-mcp",
-        description="Local Android APK analysis and MCP tools",
+        description="Unpack Android apps into offline projects and inspect code, resources and splits",
         epilog="Use these tools with APKs you own or have permission to analyze.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -69,21 +69,29 @@ def run(argv: list[str] | None = None) -> None:
     scan.add_argument("release_id")
     scan.add_argument("--smali", action="store_true", help="Also decode DEX to Smali")
     decompile = commands.add_parser(
-        "decompile", help="Create a static project bundle from an archived release"
+        "decompile", help="Build a decoded release inventory or export a browsable portable project"
     )
     decompile.add_argument("release_id")
     decompile.add_argument(
         "--out", type=Path, help="Output directory (defaults to a directory in the library)"
     )
-    decompile.add_argument("--portable", action="store_true", help="Export an offline project")
-    unpack = commands.add_parser("unpack", help="Unpack local APKs into a portable offline project")
+    decompile.add_argument(
+        "--portable",
+        action="store_true",
+        help="Write an offline project with verified files and browsable DEX and resource views",
+    )
+    unpack = commands.add_parser(
+        "unpack", help="Export APK files, DEX class listings and resources into an offline project"
+    )
     unpack.add_argument("apk", nargs="+", type=Path, help="Base APK and optional installed splits")
     unpack.add_argument("--out", type=Path, help="Parent directory for the new project")
     review = commands.add_parser("review-manifest", help="Review declared Android settings")
     review.add_argument("release_id")
     review.add_argument("--limit", type=int, default=50)
     review.add_argument("--offset", type=int, default=0)
-    dex = commands.add_parser("decode-dex", help="Decode DEX instructions and normal control flow")
+    dex = commands.add_parser(
+        "decode-dex", help="Decode a selected DEX method and inspect its control flow"
+    )
     dex.add_argument("release_id")
     dex.add_argument("--split")
     dex.add_argument("--member", default="classes.dex")

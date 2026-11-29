@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import struct
+from collections import Counter
 from dataclasses import dataclass
 
 from .android_manifest import MAX_POOL_STRINGS, STRING_POOL, _chunk, _StringPool
@@ -15,6 +16,8 @@ MAX_PACKAGES = 256
 MAX_OFFSET_SLOTS = 500_000
 MAX_DEFINITIONS = 50_000
 MAX_CONFIG_SIZE = 256
+MAX_VALUE_STRING_BYTES = 16 * 1024
+MAX_VALUE_TEXT_BYTES = 2 * 1024 * 1024
 
 # See AOSP ResourceTypes.h and LoadedArsc.cpp for the serialized formats.
 TABLE, PACKAGE, TYPE, TYPE_SPEC = 0x0002, 0x0200, 0x0201, 0x0202
@@ -107,9 +110,115 @@ def _configuration(config: bytes) -> tuple[str, dict]:
     return identity, details
 
 
+_VALUE_KINDS = {
+    0x00: "null",
+    0x01: "reference",
+    0x02: "attribute",
+    0x03: "string",
+    0x04: "float",
+    0x05: "dimension",
+    0x06: "fraction",
+    0x07: "dynamic_reference",
+    0x08: "dynamic_attribute",
+    0x10: "integer",
+    0x11: "hex_integer",
+    0x12: "boolean",
+    0x1C: "color_argb8",
+    0x1D: "color_rgb8",
+    0x1E: "color_argb4",
+    0x1F: "color_rgb4",
+}
+
+
+class _Values:
+    """The global pool and output budget are independent of package symbol pools."""
+
+    def __init__(self):
+        self.pool: _StringPool | None = None
+        self.style_count = 0
+        self.pool_issue = "missing_value_string_pool"
+        self.text_budget = MAX_VALUE_TEXT_BYTES
+
+    def _string(self, index: int) -> dict:
+        pool = self.pool
+        if pool is None:
+            return {"status": "unresolved", "reason": self.pool_issue}
+        if index >= pool.count:
+            return {"status": "unresolved", "reason": "invalid_string_index"}
+        offset = struct.unpack_from("<I", pool.data, pool.offsets + index * 4)[0]
+        start = pool.start + offset
+        width = 1 if pool.utf8 else 2
+        try:
+            utf16_units, start = pool._length(start, width)
+            count = utf16_units
+            if pool.utf8:
+                count, start = pool._length(start, width)
+            size = count * width
+            if size > MAX_VALUE_STRING_BYTES or (size and not self.text_budget):
+                return {"status": "skipped_by_limit", "reason": "string_output_limit"}
+            end = start + size
+            if end + width > pool.end or pool.data[end : end + width] != bytes(width):
+                # Very long UTF-8 pool strings can have a wrapped 15-bit length.
+                # They exceed our per-string bound even when the encoded count is small.
+                return {"status": "unresolved", "reason": "invalid_or_oversized_string"}
+            text = pool.data[start:end].decode("utf-8" if pool.utf8 else "utf-16-le")
+            if pool.utf8 and len(text.encode("utf-16-le")) != utf16_units * 2:
+                return {"status": "unresolved", "reason": "invalid_string_length"}
+        except ValueError:
+            return {"status": "unresolved", "reason": "invalid_string_encoding"}
+        text_bytes = len(text.encode("utf-8"))
+        if text_bytes > self.text_budget:
+            return {"status": "skipped_by_limit", "reason": "string_output_limit"}
+        self.text_budget -= text_bytes
+        if index < self.style_count:
+            style = struct.unpack_from("<I", pool.data, pool.offsets + (pool.count + index) * 4)[0]
+            if style != 0xFFFFFFFF:
+                return {"status": "partial", "text": text, "reason": "style_spans_not_decoded"}
+        return {"status": "decoded", "text": text}
+
+    def decode(self, data_type: int, raw: int) -> dict:
+        kind = _VALUE_KINDS.get(data_type, "unknown")
+        value = {"kind": kind, "data_type": data_type, "raw": raw, "status": "decoded"}
+        if data_type == 0:
+            if raw not in {0, 1}:
+                return {**value, "status": "unresolved", "reason": "unknown_null_encoding"}
+            value["text"] = "@empty" if raw else "@null"
+        elif data_type in {1, 2, 7, 8}:
+            reference = f"0x{raw:08x}"
+            value["reference_id"] = reference
+            value["text"] = ("@" if data_type in {1, 7} else "?") + reference
+        elif data_type == 3:
+            value.update(self._string(raw))
+        elif data_type == 4:
+            value["text"] = str(struct.unpack("<f", struct.pack("<I", raw))[0])
+        elif data_type in {5, 6}:
+            units = ("px", "dp", "sp", "pt", "in", "mm") if data_type == 5 else ("%", "%p")
+            unit = raw & 0xF
+            if unit >= len(units):
+                return {**value, "status": "unresolved", "reason": "invalid_complex_unit"}
+            mantissa = (raw if raw < 0x80000000 else raw - 2**32) >> 8
+            shift = (0, 7, 15, 23)[(raw >> 4) & 3]
+            number = mantissa / (1 << shift) * (100 if data_type == 6 else 1)
+            decimal = str(int(number)) if number.is_integer() else str(number)
+            value["text"] = decimal + units[unit]
+        elif data_type == 0x10:
+            value["text"] = str(raw if raw < 0x80000000 else raw - 2**32)
+        elif data_type == 0x11:
+            value["text"] = f"0x{raw:x}"
+        elif data_type == 0x12:
+            value["text"] = "true" if raw != 0 else "false"
+        elif 0x1C <= data_type <= 0x1F:
+            # aapt stores expanded ARGB channels for all four source spellings.
+            value["text"] = f"#{raw:08x}"
+        else:
+            value.update(status="unresolved", reason="unknown_data_type")
+        return value
+
+
 class _ResourceTable:
-    def __init__(self, data: bytes):
+    def __init__(self, data: bytes, include_values: bool):
         self.data = data
+        self.values = _Values() if include_values else None
         self.declared_packages: int | None = None
         self.packages = 0
         self.type_chunks = 0
@@ -220,7 +329,7 @@ class _ResourceTable:
         key: str,
         configuration: str,
         details: dict,
-    ) -> None:
+    ) -> dict:
         resource_id = f"0x{(package_id << 24) | (type_id << 16) | index:08x}"
         identifier = f"{package}:{resource_id}:{configuration}"
         if identifier in self.resources:
@@ -234,6 +343,20 @@ class _ResourceTable:
             "configuration": configuration,
             "configuration_details": details,
         }
+
+        return self.resources[identifier]
+
+    def _read_value(self, offset: int) -> dict:
+        # _entry_key already validated the full entry and the trailing Res_value.
+        size, flags, inline = struct.unpack_from("<HHI", self.data, offset)
+        if flags & FLAG_COMPLEX:
+            return {"kind": "bag", "status": "unsupported", "reason": "complex_entry"}
+        if flags & FLAG_COMPACT:
+            return self.values.decode(flags >> 8, inline)
+        reserved, data_type, raw = struct.unpack_from("<BBI", self.data, offset + size + 2)
+        if reserved:
+            return {"kind": "unknown", "status": "unresolved", "reason": "invalid_reserved_byte"}
+        return self.values.decode(data_type, raw)
 
     def _read_type(
         self,
@@ -273,10 +396,26 @@ class _ResourceTable:
             self.data[config_start : config_start + config_size]
         )
         self.type_chunks += 1
-        for index, offset in self._offsets(chunk, count, spec_count, flags):
+        offsets = self._offsets(chunk, count, spec_count, flags)
+        entry_ends = {}
+        if self.values is not None:
+            # Offsets may be shared or be out of physical order. A scalar must
+            # fit before the next distinct entry, even if the chunk has more data.
+            slots = []
             try:
-                key = _read_symbol(keys, self._entry_key(entries + offset, chunk.end))
-                self._record(
+                slots.extend(offsets)
+            except _ReadIssue as issue:
+                self._local_issue(issue)
+            ordered = sorted(
+                {offset for _, offset in slots if offset % 4 == 0 and entries + offset < chunk.end}
+            )
+            entry_ends = dict(zip(ordered, [entries + off for off in ordered[1:]] + [chunk.end]))
+            offsets = slots
+        for index, offset in offsets:
+            try:
+                key_index = self._entry_key(entries + offset, entry_ends.get(offset, chunk.end))
+                key = _read_symbol(keys, key_index)
+                row = self._record(
                     name,
                     package_id,
                     type_id + type_offset,
@@ -286,6 +425,8 @@ class _ResourceTable:
                     configuration,
                     details,
                 )
+                if self.values is not None:
+                    row["value"] = self._read_value(entries + offset)
             except _ReadIssue as issue:
                 self._local_issue(issue)
 
@@ -344,7 +485,22 @@ class _ResourceTable:
             if self.declared_packages > MAX_PACKAGES:
                 raise _ReadIssue("package_limit", status="skipped_by_limit")
             found_packages = 0
-            for chunk in self._chunks(table.payload, table.end):
+            chunks = self._chunks(table.payload, table.end)
+            if self.values is not None:
+                # Locate the global value pool independently of the package order.
+                chunks = list(chunks)
+                pools = [chunk for chunk in chunks if chunk.kind == STRING_POOL]
+                if len(pools) == 1:
+                    try:
+                        self.values.pool = self._read_pool(pools[0])
+                        self.values.style_count = struct.unpack_from(
+                            "<I", self.data, pools[0].start + 12
+                        )[0]
+                    except _ReadIssue as issue:
+                        self.values.pool_issue = issue.reason
+                elif len(pools) > 1:
+                    self.values.pool_issue = "ambiguous_value_string_pool"
+            for chunk in chunks:
                 if chunk.kind == PACKAGE:
                     found_packages += 1
                     if found_packages > MAX_PACKAGES:
@@ -372,7 +528,7 @@ class _ResourceTable:
                 status = "failed"
             else:
                 status = "skipped_by_limit"
-        return {
+        result = {
             "status": status,
             "reason": next(iter(self.issues), None),
             "issues": list(self.issues),
@@ -391,9 +547,25 @@ class _ResourceTable:
                 "configurations": len({row["configuration"] for row in resources}),
             },
         }
+        if self.values is not None:
+            # A local reference names an ID, independently of which configuration
+            # Android might later select. Dynamic IDs need runtime package mappings.
+            names_by_id: dict[str, set[str]] = {}
+            for row in resources:
+                names_by_id.setdefault(row["resource_id"], set()).add(row["qualified_name"])
+            for row in resources:
+                value = row["value"]
+                if value["kind"] in {"reference", "attribute"}:
+                    names = names_by_id.get(value["reference_id"])
+                    if names and len(names) == 1:
+                        value["target_name"] = next(iter(names))
+            result["value_status_counts"] = dict(
+                Counter(row["value"]["status"] for row in resources)
+            )
+        return result
 
 
-def inspect_arsc(data: bytes) -> dict:
+def inspect_arsc(data: bytes, *, include_values: bool = False) -> dict:
     """Read concrete typed definitions from a bounded resources.arsc payload.
 
     IDs describe the compiled table's package/type/entry namespace. Qualifier
@@ -401,4 +573,4 @@ def inspect_arsc(data: bytes) -> dict:
     serialized configuration byte apart from size and trailing zero padding.
     A partial result contains only the definitions read successfully.
     """
-    return _ResourceTable(data).read()
+    return _ResourceTable(data, include_values).read()

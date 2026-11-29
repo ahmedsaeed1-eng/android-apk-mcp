@@ -17,22 +17,22 @@
 [![ADB import](https://img.shields.io/badge/Android-ADB%20import-247C56?style=flat-square&logo=android&logoColor=white)](#analyze-an-apk-or-a-device)
 [![Split APKs](https://img.shields.io/badge/APK-split%20sets-247C56?style=flat-square)](#analyze-an-apk-or-a-device)
 [![SHA-256 verification](https://img.shields.io/badge/Integrity-SHA--256-0B7784?style=flat-square)](#analyze-an-apk-or-a-device)
-[![DEX via JADX](https://img.shields.io/badge/DEX-JADX-286B96?style=flat-square)](#optional-analysis-engines)
+[![Built-in DEX reader](https://img.shields.io/badge/DEX-built--in%20reader-286B96?style=flat-square)](#unpack-a-portable-project)
 [![Flutter AOT via Jadart](https://img.shields.io/badge/Flutter%20AOT-Jadart-096A9E?style=flat-square&logo=flutter&logoColor=white)](#optional-analysis-engines)
 [![Android resources](https://img.shields.io/badge/Resources-compiled%20XML-276C82?style=flat-square)](#analysis-output)
-[![Smali via Apktool](https://img.shields.io/badge/DEX-Smali%20via%20Apktool-286B96?style=flat-square)](#optional-smali-pass)
+[![Smali export](https://img.shields.io/badge/DEX-Smali%20export-286B96?style=flat-square)](#unpack-a-portable-project)
 [![Native ELF](https://img.shields.io/badge/Native-ELF%20inventory-5C5484?style=flat-square)](#analysis-output)
 [![JSON reports](https://img.shields.io/badge/Reports-JSON-546581?style=flat-square)](#analysis-output)
 [![Ruff](https://img.shields.io/badge/Lint-Ruff-62479A?style=flat-square&logo=ruff&logoColor=white)](.github/workflows/ci.yml)
 [![Black](https://img.shields.io/badge/Format-Black-343A46?style=flat-square)](.github/workflows/ci.yml)
 
-Android APK MCP archives, compares, and analyzes Android releases locally. The CLI and MCP server can copy a base APK and every installed split for a selected package from an authorized Android device. The analysis recovers supported DEX and Flutter AOT output, decodes compiled Android resources, and inventories native ELF libraries.
+Android APK MCP is a local reverse-engineering tool for Android apps. Give it a base APK and its installed splits to produce a self-contained project you can open on your computer, browse offline and copy. Explore DEX code by class, find the methods that refer to a declared target, inspect Android resources, and follow a launcher activity to its class listing. A CLI and a local MCP server expose the same readers.
 
 Use this tool only for apps you own or have explicit permission to analyze.
 
 ## Install
 
-Requires Python 3.11+. Install the package from this repository or use the wheel from [GitHub Releases](https://github.com/ahmedsaeed1-eng/android-apk-mcp/releases).
+Use Python 3.11 or newer. Install from this checkout for the features documented here. Tagged releases and their wheels are available in [GitHub Releases](https://github.com/ahmedsaeed1-eng/android-apk-mcp/releases).
 
 ```sh
 git clone https://github.com/ahmedsaeed1-eng/android-apk-mcp.git
@@ -41,7 +41,7 @@ python -m pip install .
 android-apk-mcp --help
 ```
 
-The setup scripts create a project virtual environment and write local MCP client configuration. The archive, comparison, and manifest tools work with the Python installation above.
+The setup scripts create a project virtual environment and write local MCP client configuration. The Python installation includes the portable project exporter and its DEX, manifest and resource readers.
 
 ### Windows
 
@@ -61,7 +61,66 @@ source .venv/bin/activate
 android-apk-mcp --help
 ```
 
+## Unpack a portable project
+
+Supply a single APK, or the base APK and all splits from the same installation.
+The portable exporter reads DEX and resources directly with the built-in Python engine.
+
+```sh
+android-apk-mcp unpack app.apk --out projects
+# For a split installation:
+android-apk-mcp unpack base.apk split_config.arm64_v8a.apk --out projects
+# Or export a release already in the library:
+android-apk-mcp decompile RELEASE_ID --portable --out projects
+```
+
+Open the returned `entrypoint` (`index.html`) directly on the same computer. To share
+or transfer the project, copy the entire generated directory. An MCP client can call `decompile` with
+`{"release_id":"…","portable":true}`. Each export creates a fresh directory.
+
+| Inside the project | Contents |
+| --- | --- |
+| `project.json` | Export, recovery and local navigation counts for this project |
+| `raw/` | Original uncompressed file bytes by APK split, including DEX, assets and native libraries |
+| `members.json` | Original member names, split identities, portable paths, sizes and verified SHA-256 hashes |
+| `decoded/` | Built-in manifest and resource analysis, DEX definitions and register-level method IR |
+| `calls.html` | Static DEX call sites from recovered methods, with declared targets and instruction offsets |
+| `classes.html`, `classes.ndjson` | Browse and copy readable per-class DEX listings with fields, signatures and recovered method bodies |
+| `sources.html`, `sources/index.ndjson` | Inspect structured pseudocode or a register listing, register SSA data and eligible standalone Java/Kotlin method reconstructions |
+| `smali.html`, `smali-coverage.json` | Open built-in Smali output for supported classes and read the reasons for skipped classes |
+| `entrypoints.html` | Navigate manifest components and launcher aliases to matching class listings, with split provenance |
+| `search.html` | Search locally by member name, class or method identifier, manifest declaration or resource name |
+| `resources.html` | Inspect decoded Android resource values by ID, name and configuration |
+| `flutter.html` | Explore packaged Flutter asset keys, variants and fonts in detected Flutter apps |
+| `decoded/coverage.json` | Method recovery outcomes and analysis limits |
+
+Files with names incompatible with portable paths have a deterministic alternate filename
+under their split. Find their original names in the browser or in `members.json`.
+The exporter verifies the bytes written to disk. A failure to extract any file stops
+publication of that snapshot. The raw file set covers the supplied APKs. Code recovery
+has separate format, instruction, size and time limits. A Flutter release preserves
+the packaged assets and native binaries. The built-in DEX reader reconstructs Android
+bytecode. AOT binaries contain compiled Dart, and the portable export preserves them
+for separate analysis.
+
+Open `sources.html` for method-level results. The built-in control-flow pass recognizes
+straight-line code, supported one- and two-arm branches and simple loops. Other shapes retain
+a labeled register listing. Register SSA describes definitions and joins on supported
+normal-flow paths. Protected ranges and typed or catch-all handlers come from the DEX
+exception table. Their offsets refer to 16-bit code units in the method.
+
+Standalone `.java` and `.kt` wrappers implement the computation of selected primitive
+methods. Supported cases include integer arithmetic, proven conditional branches and
+simple loops. An instance method qualifies when its body does not depend on the receiver.
+The signature and operations must fit the supported integer, boolean or void cases.
+Each wrapper uses `invoke`; the source index maps it to its original DEX method and split.
+Other recovered methods remain available as pseudocode or register listings. The native Smali writer records which classes it can represent and
+why it skipped others. Raw DEX files remain available for every supplied split.
+
 ## Analyze an APK or a device
+
+Use this workflow for a separate analysis job with configured engines or ADB input.
+Its reports and artifacts live in the analysis job directory.
 
 ```sh
 android-apk-mcp engines
@@ -77,7 +136,7 @@ Use `import`, `list`, `compare`, and `export` to work with archived versions. Se
 
 ### Optional analysis engines
 
-- **DEX** uses [JADX 1.5.6](https://github.com/skylot/jadx/releases/tag/v1.5.6) and Java 11 or newer. Set `MCP_JADX_JAR` to the absolute path of the release's bundled JAR. An editable install also detects `.tools/jadx/jadx.jar` in the checkout.
+- **Engine-assisted Java reconstruction** uses [JADX 1.5.6](https://github.com/skylot/jadx/releases/tag/v1.5.6) and Java 11 or newer. Set `MCP_JADX_JAR` to the absolute path of the release's bundled JAR. An editable install also detects `.tools/jadx/jadx.jar` in the checkout.
 - **Flutter AOT** uses [Jadart](https://github.com/IR0NBYTE/Jadart) with its disassembly extra. The setup scripts pin the same [source revision](https://github.com/IR0NBYTE/Jadart/tree/ad51958555a3aea1c65315eaa883f30effccc40a/framework). The server uses Jadart from its Python environment or the absolute executable path in `MCP_JADART_EXE`.
 - **USB import** uses [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools). Put `adb` on PATH.
 
@@ -106,7 +165,7 @@ The analysis directory contains `report.json`, an inventory, and artifacts tied 
 | Input | Output |
 | --- | --- |
 | DEX and ARM64, built in | Dalvik register operations and branch graphs, or ARM64 instructions and register effects |
-| DEX | Reconstructed Java and separate low-level fallback files from JADX |
+| DEX with JADX configured | Reconstructed Java and separate low-level fallback files |
 | DEX, optional | Smali output from the pinned Apktool release |
 | Flutter AOT | Approximate Dart or verified class structure from Jadart |
 | Compiled Android resources | Decoded manifests, resource tables and files by split, with a built-in XML fallback |
@@ -128,7 +187,7 @@ android-apk-mcp decode-xml RELEASE_ID AndroidManifest.xml
 
 Use `--split` for a member in an installed split, `--member` for a different root DEX, or `--symbol` to select an exact ARM64 function. The corresponding MCP tools are `decode_dex_method`, `decode_arm64_function`, and `decode_android_xml`.
 
-The DEX reader supports standard little-endian DEX versions 035–040. Its register pseudocode reports the normal control-flow blocks and leaves unsupported instruction forms visible as bytecode. The ARM64 reader labels an executable-section sample when a function boundary is unavailable. ARM64 coverage counts decoded and unknown instruction words. The XML reader preserves numeric resource references where names are unresolved. JADX supplies resource-table decoding and whole-APK Java output, Apktool supplies optional Smali output, and Jadart supplies Flutter AOT recovery.
+The DEX reader supports standard little-endian DEX versions 035–040. It preserves instruction offsets, register operations and unsupported instruction words in the recovered methods. The ARM64 reader labels an executable-section sample when a function boundary is unavailable. ARM64 coverage counts decoded and unknown instruction words. The XML reader preserves numeric resource references where names are unresolved. For a separate engine-assisted analysis, JADX supplies reconstructed Java and resource output, Apktool supplies its Smali output, and Jadart processes supported Flutter AOT snapshots.
 
 ### Optional Smali pass
 
@@ -161,39 +220,7 @@ android-apk-mcp runtime-report benchmarkData.json
 
 The summary includes metric ranges and medians from recorded runs. You can also put the JSON in the local inbox and use `summarize_android_benchmark` through MCP.
 
-## Unpack a portable project
-
-Give the tool the base APK and any installed splits. The built-in readers work offline
-with Python. The portable export runs without Java, JADX, Apktool, or Jadart.
-
-```sh
-android-apk-mcp unpack base.apk split_config.arm64_v8a.apk --out projects
-# Or export a release already in the library:
-android-apk-mcp decompile RELEASE_ID --portable --out projects
-```
-
-Open the returned `entrypoint` (an `index.html` file). Copy the entire project folder
-to move it between machines. An MCP client can call `decompile` with
-`{"release_id":"…","portable":true}`. Each export creates a fresh directory.
-
-| Inside the project | Contents |
-| --- | --- |
-| `raw/` | Original uncompressed file bytes by APK split, including DEX, assets and native libraries |
-| `members.json` | Original member names, split identities, portable paths, sizes and verified SHA-256 hashes |
-| `decoded/` | Built-in manifest and resource analysis, DEX definitions and register-level method IR |
-| `calls.html` | Static DEX call sites from recovered methods, with declared targets and instruction offsets |
-| `decoded/coverage.json` | Method recovery outcomes and analysis limits |
-
-Files with names incompatible with portable paths have a deterministic alternate filename
-under their split. Find their original names in the browser or in `members.json`.
-The exporter verifies the bytes written to disk. A failure to extract any file stops
-publication of that snapshot. The raw file set covers the supplied APKs. Code recovery
-has separate format, instruction, size and time limits. A Flutter release preserves
-the packaged assets and native binaries. The built-in DEX reader reconstructs Android
-bytecode; it cannot reconstruct the original Dart project from an AOT binary.
-Directly opening `index.html` does not require a local web server.
-
-## Build a static project inventory
+## Cache a decoded release inventory
 
 Import the base APK and every split for the release, then pass the returned release ID:
 
@@ -213,8 +240,7 @@ with bounded ELF metadata. The file names on disk are generated. `index.json` ma
 them to the original APK member names and records DEX class, method, and field definitions.
 For each supported `resources.arsc`, the table report lists resource IDs, qualified names,
 and configuration fingerprints. Method rows link to local `dex_ir/` artifacts where the
-built-in reader recovered a body. The IR describes normal control flow and marks partial
-instruction or branch recovery. Methods without a DEX body and methods affected by a
+built-in reader recovered a body. IR files describe recovered control flow and mark partial instruction or branch recovery. Methods without a DEX body and methods affected by a
 budget or parse failure have explicit statuses.
 
 `integrity.json` hashes the emitted files and both reports. A repeat request verifies
@@ -222,11 +248,7 @@ the archived APKs and the existing directory before reusing it. If the output wa
 edited, use a different output directory.
 
 `coverage.json` reports known DEX definition totals, counts of inputs with unknown
-totals, method outcomes, resource table outcomes, and outstanding stages. This
-inventory uses built-in readers. Java, Smali, exception control flow, ARSC value
-resolution, framework extraction, signing analysis, and cross-references remain outside
-this command's current coverage. The existing analysis commands expose additional
-engine output.
+totals, method outcomes, resource table outcomes, and outstanding stages. The portable export uses this inventory to build its browsable class, call-site and resource views. The separate `analyze` workflow provides additional engine output.
 
 The project builder limits each copied member to 128 MiB, with a 384 MiB or 8,192-file
 artifact budget, a 128 MiB index budget, and a five-minute run deadline. XML and DEX
@@ -275,7 +297,7 @@ Add the entry under `mcpServers` in the Claude Desktop configuration. An absolut
 | `compare_releases` | Compare APK hashes, permissions, components, splits and entry metadata |
 | `check_analysis_engines`, `list_android_devices` | Check local engine and device availability |
 | `start_analysis`, `start_device_analysis`, `get_analysis`, `list_analyses` | Start and track analysis jobs |
-| `decompile` | Create or verify a local static project inventory for an archived release |
+| `decompile` | Export a browsable offline project with `portable: true`. The default builds a verified, cached release inventory |
 | `list_analysis_inputs` | Page through input provenance and stage results |
 | `decode_dex_method`, `decode_arm64_function` | Read selected instructions with the built-in Dalvik or ARM64 reader |
 | `decode_android_xml` | Decode an archived Android manifest or resource XML |

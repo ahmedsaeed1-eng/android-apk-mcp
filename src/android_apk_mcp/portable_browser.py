@@ -1,12 +1,15 @@
-"""Generate a movable, script-free browser for a freshly decoded portable project."""
+"""Generate a movable, offline browser for a freshly decoded portable project."""
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
+from .portable_search import SEARCH_SCRIPT, SearchIndex
 from .project_decompile import _deadline, iter_project_items
 
 PAGE_ROWS = 160
@@ -29,19 +32,28 @@ article{padding:.8rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 article p,article small{display:block;margin:.2rem 0}code,pre{
 font: .9rem/1.55 ui-monospace,monospace}pre{background:var(--soft);padding:1rem;
 white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}summary{cursor:pointer;color:var(--link)}
+.filters{display:flex;align-items:end;gap:1rem;flex-wrap:wrap}.filters label{display:grid;gap:.35rem}
+input,select{font:inherit;color:var(--fg);background:var(--soft);border:1px solid var(--line);
+padding:.45rem .65rem;border-radius:.35rem}input{max-width:100%;width:25rem}
+article:target{background:var(--soft);border-left:3px solid var(--link);padding-left:.8rem}
 li{margin:.35rem 0;overflow-wrap:anywhere}section{scroll-margin-top:1rem}
 """
 _SECTIONS = ("Files", "DEX definitions", "Manifest declarations", "Resource definitions")
 
 
-def _page(title: str, body: str) -> str:
+def _page(title: str, body: str, *, search: bool = False) -> str:
+    policy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    script = ""
+    if search:
+        digest = base64.b64encode(hashlib.sha256(SEARCH_SCRIPT.encode()).digest()).decode("ascii")
+        policy += f"; script-src 'sha256-{digest}'"
+        script = f"<script>{SEARCH_SCRIPT}</script>"
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; '
-        'style-src &#39;unsafe-inline&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">'
+        f'<meta http-equiv="Content-Security-Policy" content="{escape(policy)}">'
         f"<title>{escape(title)}</title><style>{_STYLE}</style></head><body>"
-        f"<main>{body}</main></body></html>"
+        f"<main>{body}</main>{script}</body></html>"
     )
 
 
@@ -72,10 +84,25 @@ def _ir_view(path: Path) -> str:
     lines = []
     for block in ir["blocks"]:
         lines.append(block["label"])
+        if "exception_handler_offset" in block:
+            lines.append(f"  protected by handler @{block['exception_handler_offset']:x}")
         for op in block["instructions"]:
             lines.append(f"  {op['offset']:04x}  {op['text']}")
         if block.get("successors"):
             lines.append("  → " + ", ".join(block["successors"]))
+    regions = ir.get("exception_regions", ())
+    exception_status = ir.get("exception_table_status")
+    if regions or exception_status in {"invalid", "limited", "unverified"}:
+        lines.append(f"Exception table · {exception_status or 'unknown'}")
+        for region in regions:
+            lines.append(
+                f"  try [{region['start']:04x}, {region['end']:04x}) "
+                f"→ handler @{region['handler_offset']:x}"
+            )
+        for handler in ir.get("exception_handlers", ()):
+            lines.append(f"  handler @{handler['offset']:x}")
+            for catch in handler["catches"]:
+                lines.append(f"    catch {catch['type'] or 'all'} → {catch['target']:04x}")
     notes = " ".join(ir.get("limitations", ()))
     return (
         f"<details><summary>Register instructions · {escape(ir['status'])}</summary>"
@@ -93,12 +120,14 @@ class _Section:
         self.characters = 0
         self.count = 0
 
-    def add(self, name: str, html: str) -> None:
+    def add(self, name: str, html: str) -> tuple[int, int, int]:
         if self.rows and (len(self.rows) >= PAGE_ROWS or self.characters + len(html) > PAGE_CHARS):
             self.flush(has_next=True)
-        self.rows.append((name, html))
-        self.characters += len(html)
         self.count += 1
+        article = f'<article id="row-{self.count}">{html}</article>'
+        self.rows.append((name, article))
+        self.characters += len(article)
+        return self.number, len(self.pages) + 1, self.count
 
     def flush(self, *, has_next: bool = False) -> None:
         if not self.rows:
@@ -135,6 +164,7 @@ def write_browser(
     with (inventory / "coverage.json").open(encoding="utf-8") as stream:
         coverage = json.load(stream)
     originals = {(r["split"], r["member"]): r for r in extraction["files"]}
+    search = SearchIndex()
     preview_left = PREVIEW_BUDGET
     for row in iter_project_items(inventory):
         _deadline(deadline)
@@ -156,7 +186,7 @@ def write_browser(
         detail = row.get("reason")
         detail = f" · {escape(detail)}" if detail else ""
         content = (
-            f"<article><b><code>{escape(name)}</code></b>"
+            f"<b><code>{escape(name)}</code></b>"
             f"<small>{escape(origin)} · {escape(kind)} · {escape(state)}{detail}</small>"
         )
         if section is sections[0]:
@@ -184,21 +214,35 @@ def write_browser(
             content += " · " + _link(
                 root, _relative(inventory, row["metadata_path"]), "Metadata", download=True
             )
-        section.add(name, content + "</article>")
+        location = section.add(name, content)
+        search.add(name, kind, origin, location)
 
     if originals:
         raise ValueError("The portable inventory does not account for all copied files.")
+    (root / "search.html").write_text(
+        _page("Search project", search.body(), search=True), encoding="utf-8"
+    )
     title = f"{package} · APK project"
     body = [
         f"<h1>{escape(package)}</h1>",
         f"<p>{sections[0].count:,} original files · {sections[1].count:,} DEX definitions</p>",
-        f'<nav><a href="{quote(inventory.name)}/coverage.json">Recovery coverage</a>'
+        '<nav><a href="search.html">Search project</a>'
+        f'<a href="{quote(inventory.name)}/coverage.json">Recovery coverage</a>'
         f'<a href="{quote(inventory.name)}/index.json">Decoded index</a></nav>',
     ]
-    if (root / "calls.html").is_file():
-        body.append('<p><a href="calls.html">Browse DEX call sites</a></p>')
-    if (root / "members.json").is_file():
-        body.append('<p><a href="members.json">Original file paths and SHA-256 hashes</a></p>')
+    for filename, label in (
+        ("sources.html", "Browse reconstructed source"),
+        ("smali.html", "Browse Smali listings"),
+        ("classes.html", "Browse DEX class listings"),
+        ("calls.html", "Browse DEX call sites"),
+        ("entrypoints.html", "Browse Android entry points"),
+        ("resources.html", "Browse Android resource values"),
+        ("flutter.html", "Browse Flutter assets and runtime files"),
+        ("project.json", "Project report"),
+        ("members.json", "Original file paths and SHA-256 hashes"),
+    ):
+        if (root / filename).is_file():
+            body.append(f'<p><a href="{filename}">{label}</a></p>')
     methods = coverage.get("method_status_counts", {})
     if methods:
         text = " · ".join(

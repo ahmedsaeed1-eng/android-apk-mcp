@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "android-apk-mcp"
 dynamic = ["version"]
-description = "Local MCP server and CLI for archiving, comparing and analyzing Android APK releases"
+description = "Android APK reverse engineering with built-in DEX and resource readers, portable offline projects, a CLI and an MCP server"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["mcp>=1.30.0,<2"]

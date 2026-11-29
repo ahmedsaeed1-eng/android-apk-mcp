@@ -113,6 +113,9 @@ MAX_INSTRUCTIONS = 4096
 MAX_METHOD_UNITS = 256 * 1024
 MAX_SWITCH_CASES = 128
 MAX_REPORTED_SWITCH_CASES = 1024
+# Count try ranges, handler lists and catch clauses across each reader instance.
+MAX_EXCEPTION_RECORDS = 8192
+MAX_EXCEPTION_TYPE_BYTES = 1024**2
 MAX_CALL_TARGETS = 4096
 MAX_CALL_TARGET_BYTES = 2 * 1024**2
 
@@ -124,6 +127,8 @@ class DexError(ValueError):
 class _Dex:
     def __init__(self, data: bytes):
         self.data = data
+        self.exception_records_left = MAX_EXCEPTION_RECORDS
+        self.exception_type_bytes_left = MAX_EXCEPTION_TYPE_BYTES
         self.call_targets: dict[int, tuple[dict, int]] = {}
         self.call_target_bytes_left = MAX_CALL_TARGET_BYTES
         size, header, endian = self.unpack("III", 32)
@@ -182,6 +187,21 @@ class _Dex:
                     break
                 return value, offset
         raise DexError("Invalid DEX ULEB128 value.")
+
+    def sleb(self, offset: int) -> tuple[int, int]:
+        value = 0
+        for shift in range(0, 35, 7):
+            self.check_data(offset, 1)
+            byte = self.data[offset]
+            offset += 1
+            value |= (byte & 127) << shift
+            if byte < 128:
+                if byte & 64:
+                    value -= 1 << (shift + 7)
+                if -(1 << 31) <= value < (1 << 31):
+                    return value, offset
+                break
+        raise DexError("Invalid DEX SLEB128 value.")
 
     def name(self, index: int) -> str:
         (offset,) = self.unpack("I", self.item("strings", index))
@@ -366,6 +386,70 @@ def _branches(
         raise DexError("Dalvik branch target is outside this method.")
 
 
+class _ExceptionLimit(DexError):
+    pass
+
+
+def _exception_table(
+    dex: _Dex, start: int, count: int, size: int, instructions: set[int], payloads: set[int]
+) -> dict:
+    """Read one code_item's ordered try ranges and shared handler lists (DEX format)."""
+    origin = start + count * 8
+    dex.check_data(start, count * 8 + 1)
+    handlers_count, pos = dex.uleb(origin)
+    if count + handlers_count > dex.exception_records_left:
+        raise _ExceptionLimit()
+    dex.exception_records_left -= count + handlers_count
+    handlers = []
+    handler_offsets = set()
+    for _ in range(handlers_count):
+        relative = pos - origin
+        signed_count, pos = dex.sleb(pos)
+        clauses = abs(signed_count) + (signed_count <= 0)
+        if clauses > dex.exception_records_left:
+            raise _ExceptionLimit()
+        dex.exception_records_left -= clauses
+        catches = []
+        for clause in range(clauses):
+            descriptor = None
+            if clause < abs(signed_count):
+                type_index, pos = dex.uleb(pos)
+                descriptor = dex.type_name(type_index)
+                if not re.fullmatch(r"L[^;\x00-\x1f]+;", descriptor):
+                    raise DexError("Invalid DEX catch type descriptor.")
+                type_bytes = len(descriptor.encode("utf-8"))
+                if type_bytes > dex.exception_type_bytes_left:
+                    raise _ExceptionLimit()
+                dex.exception_type_bytes_left -= type_bytes
+            target, pos = dex.uleb(pos)
+            if target not in instructions:
+                raise DexError("Invalid DEX catch handler instruction address.")
+            catches.append({"type": descriptor, "target": target})
+        handlers.append({"offset": relative, "catches": catches})
+        handler_offsets.add(relative)
+
+    regions = []
+    previous_end = 0
+    for position in range(start, origin, 8):
+        begin, length, handler = dex.unpack("IHH", position)
+        end = begin + length
+        if (
+            begin < previous_end
+            or not length
+            or begin not in instructions
+            or (end != size and end not in instructions and end not in payloads)
+            or handler not in handler_offsets
+        ):
+            raise DexError("Invalid DEX protected range or handler offset.")
+        regions.append({"start": begin, "end": end, "handler_offset": handler})
+        previous_end = end
+    return {
+        "exception_table_status": "complete",
+        "exception_regions": regions,
+        "exception_handlers": handlers,
+    }
+
+
 def _code(dex: _Dex, offset: int, version: str, limit: int, cases_left: int) -> dict:
     if not offset:
         return {"status": "no_code", "instructions": []}
@@ -376,10 +460,6 @@ def _code(dex: _Dex, offset: int, version: str, limit: int, cases_left: int) -> 
     if registers < ins:
         raise DexError("DEX code item has fewer registers than incoming arguments.")
     dex.check_data(offset + 16, size * 2)
-    if tries:
-        # The fixed try table follows the word-aligned instruction array.
-        try_start = offset + 16 + (size + (size % 2)) * 2
-        dex.check_data(try_start, tries * 8 + 1)
     instructions = []
     result = dict(
         registers=registers,
@@ -390,6 +470,8 @@ def _code(dex: _Dex, offset: int, version: str, limit: int, cases_left: int) -> 
         instructions=instructions,
         status="complete",
     )
+    if tries:
+        result["exception_table_status"] = "unverified"
     if size > MAX_METHOD_UNITS:
         return {**result, "status": "partial", "diagnostic": "method_code_unit_limit"}
     units = dex.unpack(f"{size}H", offset + 16)
@@ -461,6 +543,23 @@ def _code(dex: _Dex, offset: int, version: str, limit: int, cases_left: int) -> 
                 "diagnostic": "invalid_instruction_target",
                 "error_offset": row["offset"],
             }
+    if tries:
+        insn_end = offset + 16 + size * 2
+        try_start = insn_end + (size % 2) * 2
+        try:
+            if size % 2 and dex.unpack("H", insn_end)[0] != 0:
+                raise DexError("Invalid DEX try table alignment padding.")
+            result.update(
+                _exception_table(dex, try_start, tries, size, instruction_starts, payload_starts)
+            )
+        except _ExceptionLimit:
+            result.update(
+                status="partial",
+                exception_table_status="limited",
+                diagnostic="exception_table_limit",
+            )
+        except DexError as error:
+            result.update(status="partial", exception_table_status="invalid", diagnostic=str(error))
     return result
 
 
@@ -523,6 +622,7 @@ def inspect_dex_code(
             "instruction_limit_reached",
             "method_code_unit_limit",
             "call_target_limit",
+            "exception_table_limit",
         )
         for method in report["methods"]
     )

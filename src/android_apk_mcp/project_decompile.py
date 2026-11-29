@@ -145,9 +145,12 @@ def _members(archive: ZipFile, expected: dict, at: float) -> list:
 
 
 class _Project:
-    def __init__(self, root: Path, release_id: str, deadline: float):
+    def __init__(
+        self, root: Path, release_id: str, deadline: float, *, include_values: bool = False
+    ):
         self.root = root
         self.deadline = deadline
+        self.include_values = include_values
         self.artifacts = {}
         self.index = (root / "index.json").open("xb")
         self.index.write(_json({"release_id": release_id, "schema": SCHEMA})[:-1] + b',"items":[')
@@ -443,7 +446,7 @@ def _arsc(project: _Project, target: Path, row: dict, raw_path: str) -> dict:
         payload = stream.read(size + 1)
     if len(payload) != size:
         return {"status": "failed", "reason": "staged_arsc_size_mismatch"}
-    report = inspect_arsc(payload)
+    report = inspect_arsc(payload, include_values=project.include_values)
     entries = report["resources"]
     remaining = MAX_RESOURCE_ENTRIES - project.resource_entries
     indexed = entries[:remaining]
@@ -590,8 +593,8 @@ def _build(project: _Project, library: ApkLibrary, release: dict) -> dict:
         "pending_stages": [
             "java",
             "smali",
-            "dex_exception_control_flow",
-            "resource_value_resolution",
+            "full_exception_semantics",
+            "complex_resource_values" if project.include_values else "resource_value_resolution",
             "frameworks",
             "signing",
             "cross_references",
@@ -723,9 +726,16 @@ def _load_cache(root: Path, release_id: str, at: float) -> dict:
         raise invalid() from exc
 
 
-def build_inventory(library: ApkLibrary, release: dict, staged: Path, deadline: float) -> dict:
+def build_inventory(
+    library: ApkLibrary,
+    release: dict,
+    staged: Path,
+    deadline: float,
+    *,
+    include_values: bool = False,
+) -> dict:
     """Write the built-in analysis to a fresh private staging directory."""
-    project = _Project(staged, release["id"], deadline)
+    project = _Project(staged, release["id"], deadline, include_values=include_values)
     with project.index:
         coverage = _build(project, library, release)
     _integrity(staged, release["id"], project, coverage)

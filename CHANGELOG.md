@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Add a portable, offline APK project export with verified raw files per split, a browser for built-in decoding results, and declared DEX call-site references.
+- Write readable DEX class listings, link manifest components and launcher aliases to matching listings, and add local search for code, resources and members.
+- Decode scalar Android resource values per configuration and correlate declared Flutter asset keys, variants and fonts with packaged files.
+- Read DEX protected regions and typed or catch-all handlers. Add bounded register SSA, structured pseudocode for supported control flow, standalone Java/Kotlin output for a supported receiver-independent primitive subset and built-in Smali listings for supported classes.
 
 ## 0.4.1
 

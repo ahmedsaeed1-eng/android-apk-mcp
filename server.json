@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.ahmedsaeed1-eng/android-apk-mcp",
   "title": "Android APK MCP",
-  "description": "Local Android APK archiving, comparison, and static code and resource analysis.",
+  "description": "Unpack Android APKs and splits into offline projects with DEX code and decoded Android resources.",
   "repository": {
     "url": "https://github.com/ahmedsaeed1-eng/android-apk-mcp",
     "source": "github"
