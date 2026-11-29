@@ -12,12 +12,15 @@ SetCompressor /SOLID lzma
 !ifndef VERSION
     !error "Pass -DVERSION=<major.minor.patch>"
 !endif
-!if /FileExists "${SOURCE_ROOT}/.git/HEAD"
+!cd "${SOURCE_ROOT}"
+!if /FileExists ".git"
     !error "Use a clean source export instead of a Git working directory."
 !endif
-!if ! /FileExists "${SOURCE_ROOT}/scripts/bootstrap-python.ps1"
+!cd "scripts"
+!if ! /FileExists "bootstrap-python.ps1"
     !error "The staged source must include the Windows bootstrap."
 !endif
+!cd "${SOURCE_ROOT}"
 
 Name "Android APK MCP ${VERSION}"
 OutFile "${OUTPUT_FILE}"
@@ -48,7 +51,7 @@ Section "Android APK MCP"
     SetOutPath "$INSTDIR"
     ; These exclusions cover local state if a source staging directory contains it.
     SetOverwrite on
-    File /r /x ".git" /x ".venv" /x ".tools" /x "data" /x "__pycache__" /x ".ruff_cache" /x "*.egg-info" /x "dist" "${SOURCE_ROOT}/*"
+    File /r /x ".git" /x ".venv" /x ".tools" /x "data" /x "__pycache__" /x ".ruff_cache" /x "*.egg-info" /x "dist" "*"
 
     ; Keep both user-facing shortcuts and the client configuration bound to this install.
     System::Call 'kernel32::SetEnvironmentVariableW(w "ANDROID_APK_MCP_VENV", w "$INSTDIR\.venv") i.r0'

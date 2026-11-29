@@ -71,6 +71,9 @@ jobs:
           git archive --format=zip "--output=$archive" HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath $archive -DestinationPath $source
+          if (-not (Test-Path -LiteralPath (Join-Path $source 'scripts/bootstrap-python.ps1') -PathType Leaf)) {
+              throw 'The source archive is missing the Windows bootstrap.'
+          }
           $assets = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'windows-assets')
           $file = Join-Path $assets.FullName "Android-APK-MCP-$version-Windows-Setup.exe"
           & $compiler "-DSOURCE_ROOT=$source" "-DOUTPUT_FILE=$file" "-DVERSION=$version" 'scripts\windows-installer.nsi'
