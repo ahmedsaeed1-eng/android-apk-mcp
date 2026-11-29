@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from ._paths import checkout_root
+from ._paths import checkout_root, user_data_root
 from .adb_import import export_installed_apks, list_devices
 from .apk_library import ApkLibrary
 from .release_analysis import ReleaseAnalysis, analysis_engines
@@ -25,15 +25,7 @@ def default_library() -> Path:
     if source_root is not None:
         return source_root / "data"
 
-    if os.name == "nt":
-        configured_base = os.environ.get("LOCALAPPDATA")
-        base = Path(configured_base) if configured_base else Path.home() / "AppData" / "Local"
-        return base / "AndroidApkMcp"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "AndroidApkMcp"
-    configured_base = os.environ.get("XDG_DATA_HOME")
-    base = Path(configured_base) if configured_base else Path.home() / ".local" / "share"
-    return base / "android-apk-mcp"
+    return user_data_root()
 
 
 def run(argv: list[str] | None = None) -> None:
@@ -137,6 +129,9 @@ def run(argv: list[str] | None = None) -> None:
     reports = commands.add_parser("analyses", help="List analysis jobs")
     reports.add_argument("--limit", type=int, default=20)
     reports.add_argument("--offset", type=int, default=0)
+    setup = commands.add_parser("setup-engines", help="Install and verify the analysis engines")
+    setup.add_argument("--only", choices=("jadx", "jadart", "apktool", "adb"))
+    setup.add_argument("--jadx-jar", type=Path, help="Use a local copy of the pinned JADX JAR")
     commands.add_parser("engines", help="Check availability of the local analysis engines")
     load = commands.add_parser("import", help="Archive one base APK and its optional splits")
     load.add_argument("apk", nargs="+", type=Path)
@@ -165,6 +160,15 @@ def run(argv: list[str] | None = None) -> None:
             return
         if args.command == "devices":
             result = list_devices()
+        elif args.command == "setup-engines":
+            from .engine_setup import COMPONENTS, prepare_engines
+
+            if args.jadx_jar and args.only not in (None, "jadx"):
+                parser.error("--jadx-jar requires JADX to be selected")
+            result = prepare_engines((args.only,) if args.only else COMPONENTS, args.jadx_jar)
+            if any(item["status"] != "available" for item in result.values()):
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+                parser.exit(1)
         elif args.command == "engines":
             result = analysis_engines()
         elif args.command == "runtime-report":

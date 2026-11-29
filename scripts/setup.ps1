@@ -1,15 +1,13 @@
+param([switch] $CoreOnly)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $project = Split-Path -Parent $PSScriptRoot
-$venv = Join-Path $project '.venv'
-$python = Join-Path $venv 'Scripts\python.exe'
+$venv = if ($env:ANDROID_APK_MCP_VENV) { $env:ANDROID_APK_MCP_VENV } else { Join-Path $project '.venv' }
+. (Join-Path $PSScriptRoot 'bootstrap-python.ps1')
+$python = Initialize-ProjectPython -ProjectRoot $project -VenvPath $venv
 $arguments = @('-m', 'android_apk_mcp.cli', 'serve')
-
-if (-not (Test-Path -LiteralPath $python)) {
-    & python -m venv $venv
-    if ($LASTEXITCODE -ne 0) { throw 'Could not create the project Python environment.' }
-}
 
 & $python -m pip install --disable-pip-version-check -e $project
 if ($LASTEXITCODE -ne 0) { throw 'Could not install Android APK MCP.' }
@@ -20,7 +18,9 @@ $config = @{
         'android-apk-library' = @{ command = $python; args = $arguments }
     }
 }
-$config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $configPath -Encoding utf8
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+$configJson = ($config | ConvertTo-Json -Depth 5) + [Environment]::NewLine
+[IO.File]::WriteAllText($configPath, $configJson, $utf8)
 
 $codexDirectory = Join-Path $project '.codex'
 $codexPath = Join-Path $codexDirectory 'config.toml'
@@ -38,13 +38,19 @@ if (-not $writeCodex) {
 if ($writeCodex) {
     New-Item -ItemType Directory -Path $codexDirectory -Force | Out-Null
     $argumentsToml = ConvertTo-Json -InputObject $arguments -Compress
-    @(
+    $content = @(
         '[mcp_servers.android-apk-library]'
         "command = $commandToml"
         "args = $argumentsToml"
-    ) | Set-Content -LiteralPath $codexPath -Encoding utf8
+    ) -join [Environment]::NewLine
+    [IO.File]::WriteAllText($codexPath, $content + [Environment]::NewLine, $utf8)
 }
 
 & $python -m android_apk_mcp.cli list --limit 1 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the local library.' }
+if (-not $CoreOnly) {
+    & $python -I -m android_apk_mcp.cli setup-engines
+    if ($LASTEXITCODE -ne 0) { throw 'Could not finish setting up the analysis engines.' }
+}
 Write-Output "Ready. Client configuration: $configPath"
+Write-Output ('"{0}" --help' -f (Join-Path (Split-Path -Parent $python) 'android-apk-mcp.exe'))

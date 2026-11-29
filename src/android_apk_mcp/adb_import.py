@@ -3,7 +3,6 @@
 import os
 import re
 import shlex
-import shutil
 import stat
 import subprocess
 import time
@@ -50,10 +49,23 @@ class _ApkMetadata:
 
 
 def _find_adb() -> str:
-    executable = shutil.which("adb.exe" if os.name == "nt" else "adb")
-    if executable is None:
-        raise AdbError("ADB wasn't found on PATH. Add Android SDK Platform Tools to PATH.")
-    return str(Path(executable).resolve())
+    from ._paths import engine_root
+    from .managed_adb import ensure_adb, find_adb
+
+    try:
+        root = engine_root()
+        if executable := find_adb(root):
+            return str(executable)
+        if os.environ.get("ANDROID_APK_MCP_AUTO_SETUP", "1").lower() in {"0", "off", "false"}:
+            raise AdbError(
+                "ADB is missing and automatic setup is disabled. Install Android SDK Platform Tools."
+            )
+        from .engine_setup import install_lock
+
+        with install_lock(root, "adb"):
+            return str(ensure_adb(root))
+    except (OSError, ValueError) as error:
+        raise AdbError(f"Could not prepare ADB: {error}") from error
 
 
 def _run(adb: str, arguments: list[str], *, operation: str, timeout: float) -> str:

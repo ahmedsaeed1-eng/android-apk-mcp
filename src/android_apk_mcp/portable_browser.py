@@ -5,12 +5,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import stat
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
 from .portable_search import SEARCH_SCRIPT, SearchIndex
-from .project_decompile import _deadline, iter_project_items
+from .project_decompile import _deadline, _linked, iter_project_items
 
 PAGE_ROWS = 160
 PAGE_CHARS = 384 * 1024
@@ -65,9 +66,22 @@ def _relative(root: Path, value: str) -> Path:
         or any(char in value for char in ("\\", ":", "\0"))
     ):
         raise ValueError("Invalid project browser artifact path.")
-    result = root.joinpath(*parts)
-    if result.resolve() != result or not result.is_file():
-        raise ValueError("Missing or linked project browser artifact.")
+    # System temporary directories can themselves live under aliases such as /var.
+    # Check the project boundary and each artifact component without following links.
+    result = root
+    try:
+        metadata = result.lstat()
+        if _linked(metadata) or not stat.S_ISDIR(metadata.st_mode):
+            raise ValueError("Missing or linked project browser artifact.")
+        for part in parts:
+            result = result / part
+            metadata = result.lstat()
+            if _linked(metadata):
+                raise ValueError("Missing or linked project browser artifact.")
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ValueError("Missing or linked project browser artifact.")
+    except OSError as exc:
+        raise ValueError("Missing or linked project browser artifact.") from exc
     return result
 
 

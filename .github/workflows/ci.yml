@@ -38,9 +38,9 @@ jobs:
 
   android:
     if: ${{ !inputs.mcp_release_tag }}
-    name: Android APK and DEX tests (Windows)
+    name: Windows installer, engines and APK tests
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
@@ -53,35 +53,85 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install the project with the oldest supported MCP SDK
-        run: python -m pip install -e . 'mcp==1.30.0'
       - name: Build and sign both demo APKs
         shell: pwsh
         run: ./scripts/build-demo.ps1
-      - name: Set up the pinned JADX release
+      - name: Build the per-user Windows installer
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'jadx-1.5.6.zip'
-          Invoke-WebRequest -Uri 'https://github.com/skylot/jadx/releases/download/v1.5.6/jadx-1.5.6.zip' -OutFile $archive
-          $expected = '545ea2be9c242511bc145755cf4bda2485ade42966e096f8b4d3da2a230e8974'
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
-              throw 'JADX release checksum mismatch.'
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+              choco install nsis --yes --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $toolPath = Join-Path $env:RUNNER_TEMP 'jadx'
-          Expand-Archive -LiteralPath $archive -DestinationPath $toolPath
-          $jars = @(Get-ChildItem -LiteralPath $toolPath -Recurse -File -Filter 'jadx-1.5.6-all.jar')
-          if ($jars.Count -ne 1) { throw 'Expected one JADX CLI distribution JAR.' }
-          "MCP_JADX_JAR=$($jars[0].FullName)" >> $env:GITHUB_ENV
-      - name: Run the suite with the APK fixtures
-        shell: pwsh
-        run: |
-          python -c 'from android_apk_mcp.dex_analysis import dex_engine_status; engine = dex_engine_status(); assert engine["status"] == "available", engine'
+          $version = (Get-Content -LiteralPath server.json -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid package version.' }
+          $source = Join-Path $env:RUNNER_TEMP 'installer-source'
+          $archive = Join-Path $env:RUNNER_TEMP 'installer-source.zip'
+          git archive --format=zip "--output=$archive" HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest discover -s tests -v
-      - name: Record hosted test scope
+          Expand-Archive -LiteralPath $archive -DestinationPath $source
+          $assets = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'windows-assets')
+          $file = Join-Path $assets.FullName "Android-APK-MCP-$version-Windows-Setup.exe"
+          & $compiler "-DSOURCE_ROOT=$source" "-DOUTPUT_FILE=$file" "-DVERSION=$version" 'scripts\windows-installer.nsi'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Expected the compiled installer.' }
+          "TEST_INSTALLER=$file" >> $env:GITHUB_ENV
+      - name: Install silently and verify the default engines
         shell: pwsh
         run: |
-          'The Windows job builds the Java APK fixtures and runs JADX on real DEX. The two Flutter AOT integration cases are skipped because this job does not provision Flutter or Jadart.' >> $env:GITHUB_STEP_SUMMARY
+          # Hide the hosted SDK's ADB for this step so installation must provide its own.
+          $env:Path = (($env:Path -split ';') | Where-Object { $_ -and -not (Test-Path -LiteralPath (Join-Path $_ 'adb.exe')) }) -join ';'
+          Remove-Item Env:ANDROID_HOME, Env:ANDROID_SDK_ROOT -ErrorAction SilentlyContinue
+          $process = Start-Process -FilePath $env:TEST_INSTALLER -ArgumentList '/S' -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Windows installer exited with code $($process.ExitCode)." }
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs\Android APK MCP'
+          $python = Join-Path $installed '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath (Join-Path $installed 'mcp.local.json') -PathType Leaf)) {
+              throw 'Missing installed MCP configuration.'
+          }
+          @'
+          import subprocess
+          import sys
+          from pathlib import Path
+          import android_apk_mcp
+          from android_apk_mcp._paths import engine_root
+          from android_apk_mcp.managed_adb import find_adb
+          from android_apk_mcp.release_analysis import analysis_engines
+
+          assert Path(android_apk_mcp.__file__).resolve().is_relative_to(Path(sys.prefix).parent)
+          engines = analysis_engines()
+          assert engines["dex"]["status"] == engines["smali"]["status"] == "available", engines
+          assert engines["dart"]["available"], engines
+          adb = find_adb(engine_root())
+          assert adb and adb.is_relative_to(engine_root()), adb
+          subprocess.run([adb, "version"], check=True)
+          print(engines)
+          '@ | & $python -I -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "TEST_INSTALLED_PYTHON=$python" >> $env:GITHUB_ENV
+      - name: Run installed application tests with the oldest supported MCP SDK
+        shell: pwsh
+        run: |
+          & $env:TEST_INSTALLED_PYTHON -I -m pip install 'mcp==1.30.0'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:TEST_INSTALLED_PYTHON -I -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:TEST_INSTALLED_PYTHON -I -c 'from importlib.metadata import version; assert version("mcp") == "1.30.0"'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:TEST_INSTALLED_PYTHON -m unittest discover -s tests -v
+      - name: Write Windows installer checksum
+        shell: pwsh
+        run: |
+          $file = Get-Item -LiteralPath $env:TEST_INSTALLER
+          $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifest = Join-Path $file.DirectoryName 'WINDOWS-SHA256SUMS.txt'
+          [IO.File]::WriteAllText($manifest, "$digest *$($file.Name)`n", [Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@v5
+        with:
+          name: windows-installer
+          path: ${{ runner.temp }}/windows-assets/
+          if-no-files-found: error
 
   integration:
     if: ${{ !inputs.mcp_release_tag }}
@@ -247,13 +297,19 @@ jobs:
         with:
           name: python-distributions
           path: dist
+      - uses: actions/download-artifact@v5
+        with:
+          name: windows-installer
+          path: dist
       - name: Verify and publish release assets
         working-directory: dist
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum --check SHA256SUMS.txt
+          installer="Android-APK-MCP-${GITHUB_REF_NAME#v}-Windows-Setup.exe"
+          sha256sum --check --strict SHA256SUMS.txt
+          sha256sum --binary "$installer" | cmp - WINDOWS-SHA256SUMS.txt
           if state="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
               --json isDraft,isPrerelease \
               --jq 'if .isDraft or .isPrerelease then "unpublished" else "published" end' 2>/dev/null)"; then
@@ -269,10 +325,18 @@ jobs:
               cd "$published"
               sha256sum --binary "${assets[@]}" | cmp - SHA256SUMS.txt
             )
-            echo 'The existing release contains verified distributions.'
+            remote_assets="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets[].name')"
+            if ! grep -Fxq "$installer" <<<"$remote_assets" && ! grep -Fxq WINDOWS-SHA256SUMS.txt <<<"$remote_assets"; then
+              gh release upload "$GITHUB_REF_NAME" "$installer" WINDOWS-SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
+            fi
+            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --dir "$published" --pattern "$installer" --pattern WINDOWS-SHA256SUMS.txt
+            (cd "$published"; sha256sum --binary "$installer" | cmp - WINDOWS-SHA256SUMS.txt)
+            echo 'Verified public Python distributions and Windows installer.'
             exit 0
           fi
-          gh release create "$GITHUB_REF_NAME" ./*.whl ./*.tar.gz ./SHA256SUMS.txt \
+          gh release create "$GITHUB_REF_NAME" ./*.whl ./*.tar.gz ./SHA256SUMS.txt "$installer" WINDOWS-SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
 
   publish-pypi:

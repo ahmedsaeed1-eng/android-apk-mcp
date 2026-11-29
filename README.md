@@ -30,34 +30,25 @@ Android APK MCP is a local reverse-engineering tool for Android apps. Give it a 
 
 ## Install
 
-Use Python 3.11 or newer. Install from this checkout for the features documented here. Tagged releases and their wheels are available in [GitHub Releases](https://github.com/ahmedsaeed1-eng/android-apk-mcp/releases).
-
-```sh
-git clone https://github.com/ahmedsaeed1-eng/android-apk-mcp.git
-cd android-apk-mcp
-python -m pip install .
-android-apk-mcp --help
-```
-
-The setup scripts create a project virtual environment and write local MCP client configuration. The Python installation includes the portable project exporter and its DEX, manifest and resource readers.
-
 ### Windows
 
-```powershell
-& .\scripts\setup.ps1
-& .\.venv\Scripts\Activate.ps1
-android-apk-mcp --help
-```
+For 0.7.0 and later, run the Windows `Setup.exe` asset from the corresponding [GitHub release](https://github.com/ahmedsaeed1-eng/android-apk-mcp/releases). It installs for the current user and adds **Android APK MCP CLI** to Start. Initial setup needs internet access.
+
+To install the current development version, download the [source ZIP](https://github.com/ahmedsaeed1-eng/android-apk-mcp/archive/refs/heads/main.zip), extract it to the folder where you want to keep the tool, then double-click **Install.cmd**. Leave that folder in place. The installer finds a suitable Python or downloads one, creates a virtual environment, installs the analysis tools, and writes the local MCP configuration. It can use an existing compatible Java runtime or install a private copy.
 
 ### Linux and macOS
 
-Install Python 3.11+ with the `venv` module and Bash. On Ubuntu, install `python3-venv` if the system Python does not include it.
+From the extracted source folder, run:
 
-```bash
+```sh
 bash scripts/setup.sh
-source .venv/bin/activate
-android-apk-mcp --help
 ```
+
+The installer can bootstrap Python when needed. After setup, the CLI is available at `.venv/bin/android-apk-mcp` on Linux/macOS or `.venv\Scripts\android-apk-mcp.exe` on Windows. Use `engines` to see which analysis engines are ready. The setup creates `mcp.local.json` for clients and a project-local Codex configuration.
+
+### Python packages and MCP clients
+
+Install the wheel in a Python 3.11+ environment, or select the published package in your MCP client. Starting with 0.7.0, the first engine-assisted analysis automatically prepares the engines it needs. A full setup from the source ZIP downloads them up front. Initial downloads need internet access. APK analysis runs locally.
 
 ## Unpack a portable project
 
@@ -154,27 +145,13 @@ Use `import`, `list`, `compare`, and `export` to work with archived versions. Se
 
 ### Optional analysis engines
 
-- **Engine-assisted Java reconstruction** uses [JADX 1.5.6](https://github.com/skylot/jadx/releases/tag/v1.5.6) and Java 11 or newer. Set `MCP_JADX_JAR` to the absolute path of the release's bundled JAR. An editable install also detects `.tools/jadx/jadx.jar` in the checkout.
-- **Flutter AOT** uses [Jadart](https://github.com/IR0NBYTE/Jadart) with its disassembly extra. The setup scripts pin the same [source revision](https://github.com/IR0NBYTE/Jadart/tree/ad51958555a3aea1c65315eaa883f30effccc40a/framework). The server uses Jadart from its Python environment or the absolute executable path in `MCP_JADART_EXE`.
-- **USB import** uses [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools). Put `adb` on PATH.
+The full installer prepares JADX for reconstructed Java, Apktool for Smali, and Jadart with Capstone for supported Flutter snapshots, and ADB for USB import. The CLI and MCP server use the same per-user engine cache. Read-only engine checks and the built-in portable exporter work offline without initiating engine downloads.
 
-On Linux and macOS, install Git, curl, and Java, then run:
+To prefetch all engines into the cache from an installed Python package, run `android-apk-mcp setup-engines`. To prefetch one, use `--only jadx`, `--only apktool`, `--only jadart`, or `--only adb`. A failed download is reported per component and can be retried. For a built-in-only source installation, pass `--core-only` to the Bash installer or `-CoreOnly` to PowerShell. Set `ANDROID_APK_MCP_AUTO_SETUP=0` in a client's environment to disable automatic first-use downloads.
 
-```bash
-bash scripts/setup-analysis.sh
-.venv/bin/android-apk-mcp engines
-```
+The private Java download supports Windows x64, macOS 11+ on Intel or Apple Silicon, and 64-bit Linux with glibc 2.17+ on x86 or ARM. The Google ADB bundle supports Windows, macOS and glibc Linux x86-64. Other hosts can use compatible system installations.
 
-The Bash installer checks the official JADX download against its pinned SHA-256 and verifies the installed Jadart and Capstone runtime. To install one engine, pass `--jadx-only` or `--jadart-only`.
-
-On Windows, download the bundled JAR from the JADX CLI distribution and run:
-
-```powershell
-& .\scripts\setup-analysis.ps1 -JadxJar 'C:\Tools\jadx\lib\jadx-1.5.6-all.jar'
-& .\.venv\Scripts\android-apk-mcp.exe engines
-```
-
-The engines process APK contents on your computer. See [Third-party components](THIRD_PARTY.md) for the projects and pinned sources.
+Advanced installations can set `ANDROID_APK_MCP_TOOLS` to an absolute cache directory. Existing `MCP_JADX_JAR`, `MCP_APKTOOL_JAR`, `MCP_JADART_EXE` and `MCP_JAVA_EXECUTABLE` overrides remain supported. See [Third-party components](THIRD_PARTY.md) for pinned sources.
 
 ### Analysis output
 
@@ -209,7 +186,7 @@ The DEX reader supports standard little-endian DEX versions 035–040. It preser
 
 ### Optional Smali pass
 
-Download the [official Apktool 3.0.3 JAR](https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3), set `MCP_APKTOOL_JAR` to its absolute path, and run:
+Request a per-split Apktool listing during engine-assisted analysis:
 
 ```sh
 android-apk-mcp analyze-apks --smali base.apk feature.apk
@@ -217,7 +194,7 @@ android-apk-mcp analyze-apks --smali base.apk feature.apk
 android-apk-mcp analyze RELEASE_ID --smali
 ```
 
-The JAR must match the release SHA-256. Apktool receives staged DEX entries and publishes Smali by split. In Codex or Claude Desktop, set `MCP_APKTOOL_JAR` in the server's environment and pass `include_smali: true` to `start_analysis`.
+The JAR must match the release SHA-256. Apktool receives staged DEX entries and publishes Smali by split. In Codex or Claude Desktop, pass `include_smali: true` to `start_analysis`.
 
 ### Review a release you maintain
 
@@ -351,6 +328,6 @@ python -m black --check src tests
 python -m unittest discover -s tests -v
 ```
 
-Ubuntu CI builds the Java and Flutter APKs and runs the full suite with both analysis engines. macOS CI runs the same tests using those fixtures with its own engine installations. Windows CI builds the Java APKs and exercises JADX and the MCP lifecycle. Release checks also install and run the wheel outside the checkout.
+Ubuntu CI builds the Java and Flutter APKs and runs the full suite with both analysis engines. macOS CI runs the same tests using those fixtures with its own engine installations. Windows CI builds the single-file installer, installs it, checks the managed engines and runs the APK and MCP tests against the installed interpreter. Release checks also install and run the wheel outside the checkout.
 
 See [Contributing](CONTRIBUTING.md), [Changelog](CHANGELOG.md), [Security reporting](SECURITY.md), and [Third-party components](THIRD_PARTY.md).

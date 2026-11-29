@@ -5,14 +5,15 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
+from ._paths import engine_root
 from .dex_analysis import _inspect_output
+from .managed_java import find_java
 
 APKTOOL_VERSION = "3.0.3"
 APKTOOL_SHA256 = "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
@@ -35,24 +36,20 @@ SMALI_FOLDER = re.compile(r"smali(?:_classes[0-9]+)?")
 
 def _engine() -> tuple[Path, Path]:
     configured = os.environ.get("MCP_APKTOOL_JAR")
-    jar = Path(configured).expanduser() if configured else None
-    if jar is None or not jar.is_absolute() or jar.suffix.lower() != ".jar" or not jar.is_file():
+    jar = Path(configured).expanduser() if configured else engine_root() / "apktool" / "apktool.jar"
+    if not jar.is_absolute() or jar.suffix.lower() != ".jar" or not jar.is_file():
         raise ValueError(
-            f"Set MCP_APKTOOL_JAR to the absolute path of official Apktool {APKTOOL_VERSION}."
+            f"Apktool {APKTOOL_VERSION} is unavailable. Check MCP_APKTOOL_JAR or run setup-engines."
         )
     if jar.stat().st_size != APKTOOL_BYTES:
         raise ValueError("Apktool JAR size does not match the verified release.")
     with jar.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != APKTOOL_SHA256:
             raise ValueError("Apktool JAR checksum does not match the verified release.")
-    executable = os.environ.get("MCP_JAVA_EXECUTABLE") or shutil.which("java")
-    if not executable:
-        raise ValueError("Install Java 8 or later and put java on PATH.")
-    java = Path(executable).expanduser()
-    expected = "java.exe" if os.name == "nt" else "java"
-    if not java.is_absolute() or java.name.lower() != expected or not java.is_file():
-        raise ValueError(f"Set MCP_JAVA_EXECUTABLE to an absolute path to {expected}.")
-    return java.resolve(), jar.resolve()
+    java = find_java(engine_root())
+    if java is None:
+        raise ValueError("Java is unavailable. Check MCP_JAVA_EXECUTABLE or run setup-engines.")
+    return java, jar.resolve()
 
 
 def _invocation(java: Path, jar: Path, work: Path) -> tuple[list[str], dict[str, str]]:

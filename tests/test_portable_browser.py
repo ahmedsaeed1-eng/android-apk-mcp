@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import time
@@ -8,7 +9,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from android_apk_mcp.portable_browser import write_browser
+from android_apk_mcp.portable_browser import _relative, write_browser
 from android_apk_mcp.project_decompile import SCHEMA, _integrity, _Project
 
 
@@ -40,6 +41,26 @@ class Page(HTMLParser):
 
 
 class PortableBrowserTests(unittest.TestCase):
+    def test_root_parent_alias_is_allowed_and_links_in_the_project_are_rejected(self):
+        with tempfile.TemporaryDirectory() as work:
+            outer = Path(work)
+            project = outer / "project"
+            project.mkdir()
+            (project / "classes.dex").write_bytes(b"dex")
+            alias = project / ".." / "project"
+            self.assertEqual(_relative(alias, "classes.dex").read_bytes(), b"dex")
+            if os.name != "nt":
+                ancestor = outer / "alias"
+                ancestor.symlink_to(outer, target_is_directory=True)
+                self.assertEqual(
+                    _relative(ancestor / "project", "classes.dex").read_bytes(), b"dex"
+                )
+                (project / "linked.dex").symlink_to(project / "classes.dex")
+                (project / "linked-dir").symlink_to(project, target_is_directory=True)
+                for value in ("linked.dex", "linked-dir/classes.dex"):
+                    with self.subTest(value=value), self.assertRaisesRegex(ValueError, "linked"):
+                        _relative(project, value)
+
     def test_originals_and_method_body_remain_reachable_after_moving_project(self):
         with tempfile.TemporaryDirectory() as temporary:
             parent = Path(temporary).resolve()

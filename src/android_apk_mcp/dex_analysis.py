@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 from typing import BinaryIO
 
-from ._paths import checkout_root
+from ._paths import checkout_root, engine_root
+from .managed_java import find_java
 
 JADX_RELEASE = "https://github.com/skylot/jadx/releases"
 MAX_DEX_FILES = 96
@@ -31,20 +32,16 @@ def _engine_paths() -> tuple[Path, Path]:
     configured = os.environ.get("MCP_JADX_JAR")
     root = checkout_root()
     jar = Path(configured).expanduser() if configured else None
-    if jar is None and root is not None:
-        jar = root / ".tools" / "jadx" / "jadx.jar"
-    if jar is None or not jar.is_absolute() or jar.suffix.lower() != ".jar" or not jar.is_file():
-        raise ValueError(
-            "Set MCP_JADX_JAR to an absolute JADX fat JAR or install .tools/jadx/jadx.jar."
-        )
-    executable = os.environ.get("MCP_JAVA_EXECUTABLE") or shutil.which("java")
-    if not executable:
-        raise ValueError("Install Java 11 or newer and put java on PATH.")
-    java = Path(executable).expanduser()
-    expected = "java.exe" if os.name == "nt" else "java"
-    if not java.is_absolute() or java.name.lower() != expected or not java.is_file():
-        raise ValueError(f"Set MCP_JAVA_EXECUTABLE to an absolute path to {expected}.")
-    return java.resolve(), jar.resolve()
+    if jar is None:
+        jar = engine_root() / "jadx" / "jadx.jar"
+        if not jar.is_file() and root is not None:
+            jar = root / ".tools" / "jadx" / "jadx.jar"
+    if not jar.is_absolute() or jar.suffix.lower() != ".jar" or not jar.is_file():
+        raise ValueError("JADX is unavailable. Check MCP_JADX_JAR or run setup-engines.")
+    java = find_java(engine_root())
+    if java is None:
+        raise ValueError("Java is unavailable. Check MCP_JAVA_EXECUTABLE or run setup-engines.")
+    return java, jar.resolve()
 
 
 def _engine_environment(work: Path) -> dict[str, str]:

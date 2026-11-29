@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- Add a per-user Windows Setup.exe and automatic Python bootstrap for source installs.
+- Prepare Java, JADX, Apktool, Jadart and Android platform tools during full installation. Python package and MCP users acquire the engines required by their first engine-assisted analysis, with shared per-user caching and per-engine diagnostics.
+- Fix portable artifact lookup under aliased temporary paths on Windows and macOS.
+
 ## 0.6.0
 
 - Expand built-in Smali recovery to switch and array-data payloads, filled arrays, annotations and static initializers. Track R8 debug positions that cannot be represented by a Smali directive at the original address.

@@ -16,7 +16,8 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from ._paths import checkout_root
+from ._paths import checkout_root, engine_root
+from .managed_jadart import find_jadart
 
 MAX_LIBRARY_BYTES = 256 * 1024**2
 MAX_OUTPUT_BYTES = 256 * 1024**2
@@ -53,6 +54,11 @@ def _engine_command() -> tuple[str, ...]:
             )
         return (str(path.resolve()),)
 
+    managed = find_jadart(engine_root())
+    if managed:
+        interpreter = managed.with_name("python.exe" if os.name == "nt" else "python")
+        return (str(interpreter), "-I", "-m", "jadart")
+
     try:
         importlib.metadata.version("Jadart")
     except importlib.metadata.PackageNotFoundError:
@@ -65,7 +71,7 @@ def _engine_command() -> tuple[str, ...]:
                 if interpreter.is_file() and package.is_file():
                     return (str(interpreter), "-I", "-m", "jadart")
         raise AnalysisError(
-            "Install Jadart with its disassembly extra in the project virtual environment."
+            "Jadart is unavailable. Check MCP_JADART_EXE or run setup-engines."
         ) from None
     return (sys.executable, "-I", "-m", "jadart")
 

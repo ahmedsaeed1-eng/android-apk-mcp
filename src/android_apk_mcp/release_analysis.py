@@ -24,6 +24,7 @@ from .dart_analysis import analyze_dart, dart_engine_status
 from .dex_analysis import analyze_dex, dex_engine_status
 from .dex_ir import lift_method
 from .dex_reader import MAX_DEX_BYTES, inspect_dex_code
+from .engine_setup import prepare_for_analysis
 from .manifest_review import review_manifests
 from .native_analysis import analyze_native
 from .native_code import inspect_native_code
@@ -556,6 +557,12 @@ class ReleaseAnalysis:
                     ],
                 },
             )
+            self._update(state, step="preparing_engines")
+            setup = prepare_for_analysis(
+                dex=bool(selected.dex_files or selected.resource_apks),
+                flutter=any(member.endswith("/libapp.so") for _, member, _ in selected.dart_files),
+                smali=bool(selected.dex_files and state["source"].get("include_smali")),
+            )
             self._update(state, step="decompiling_dex", package=summary["package"])
             dex = analyze_dex(selected.dex_files, output / "dex")
             self._update(state, step="decompiling_flutter_aot")
@@ -629,6 +636,7 @@ class ReleaseAnalysis:
             finished_at=now(),
             release=summary,
             stages=stages,
+            engine_setup=setup,
             code_inputs={"staged": covered, "total": code_total},
             resource_inputs={"staged": resource_coverage, "total": len(selected.resources)},
             native_inputs={"staged": native_coverage, "total": native_total},

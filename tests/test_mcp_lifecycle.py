@@ -24,7 +24,14 @@ FIXTURES = (DEMO / "demo-v1.apk", DEMO / "demo-v2.apk")
 async def connect(library: Path):
     engine_env = {
         key: os.environ[key]
-        for key in ("MCP_JADX_JAR", "MCP_JAVA_EXECUTABLE", "MCP_JADART_EXE")
+        for key in (
+            "MCP_JADX_JAR",
+            "MCP_JAVA_EXECUTABLE",
+            "MCP_JADART_EXE",
+            "MCP_APKTOOL_JAR",
+            "ANDROID_APK_MCP_TOOLS",
+            "ANDROID_APK_MCP_AUTO_SETUP",
+        )
         if key in os.environ
     }
     server = StdioServerParameters(
