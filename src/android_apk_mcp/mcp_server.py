@@ -108,8 +108,13 @@ def create_server(root: Path) -> FastMCP:
         return analyses.start(release_id=release_id, include_smali=include_smali, background=True)
 
     @server.tool(annotations=write)
-    def decompile(release_id: str) -> dict[str, Any]:
-        """Create a static project bundle in the library from an owned or authorized archived release."""
+    def decompile(release_id: str, portable: bool = False) -> dict[str, Any]:
+        """Build an inventory or set portable=true to export a copyable offline project."""
+        if portable:
+            from .portable_project import export_project
+
+            return export_project(library, release_id)
+
         from .project_decompile import decompile_release
 
         return decompile_release(library, release_id)

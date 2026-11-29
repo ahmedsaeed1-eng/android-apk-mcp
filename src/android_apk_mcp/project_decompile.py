@@ -599,6 +599,27 @@ def _build(project: _Project, library: ApkLibrary, release: dict) -> dict:
     }
 
 
+def iter_project_items(inventory: Path):
+    # _Project.row writes one compact JSON record per line, with the envelope
+    # on the first and last lines. Retain at most one record from this index.
+    path = inventory / "index.json"
+    if path.stat().st_size > MAX_INDEX_BYTES:
+        raise ValueError("Project index exceeds its size limit.")
+    with path.open(encoding="utf-8") as reader:
+        for number, line in enumerate(reader):
+            line = line.rstrip("\n")
+            if number == 0:
+                _, sep, line = line.partition('"items":[')
+                if not sep:
+                    raise ValueError("Unsupported project index.")
+            if line.endswith("]}"):
+                line = line[:-2]
+            else:
+                line = line.removesuffix(",")
+            if line:
+                yield json.loads(line)
+
+
 def _integrity(root: Path, release_id: str, project: _Project, coverage: dict) -> None:
     (root / "coverage.json").write_bytes(_json(coverage) + b"\n")
     for name in ("coverage.json", "index.json"):
@@ -702,6 +723,16 @@ def _load_cache(root: Path, release_id: str, at: float) -> dict:
         raise invalid() from exc
 
 
+def build_inventory(library: ApkLibrary, release: dict, staged: Path, deadline: float) -> dict:
+    """Write the built-in analysis to a fresh private staging directory."""
+    project = _Project(staged, release["id"], deadline)
+    with project.index:
+        coverage = _build(project, library, release)
+    _integrity(staged, release["id"], project, coverage)
+    _deadline(deadline)
+    return coverage
+
+
 def decompile_release(library: ApkLibrary, release_id: str, *, out: Path | None = None) -> dict:
     """Build the bounded static project inventory for an archived APK release."""
     release = library._load(release_id)
@@ -724,11 +755,7 @@ def decompile_release(library: ApkLibrary, release_id: str, *, out: Path | None 
     with tempfile.TemporaryDirectory(prefix=".work-", dir=output) as temporary:
         staged = Path(temporary) / "p"
         staged.mkdir()
-        project = _Project(staged, release_id, at)
-        with project.index:
-            coverage = _build(project, library, release)
-        _integrity(staged, release_id, project, coverage)
-        _deadline(at)
+        coverage = build_inventory(library, release, staged, at)
         if not os.path.lexists(target):
             try:
                 _publish_directory(staged, target)

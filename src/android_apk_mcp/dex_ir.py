@@ -214,6 +214,12 @@ def lift_method(method: dict) -> dict:
         instruction["text"] = text or f"{row['mnemonic']} " + " ".join(
             f"{value:04x}" for value in row["units"]
         )
+        if reference := row.get("method_reference"):
+            instruction["method_reference"] = reference
+            if "declared_target" in reference:
+                instruction["text"] += f"  [declared: {reference['declared_target']}]"
+            else:
+                instruction["text"] += f"  [{reference['reason']}]"
         block["instructions"].append(instruction)
         last = offset
         missing_targets.update(target for target in endpoints[offset][0] if target not in offsets)

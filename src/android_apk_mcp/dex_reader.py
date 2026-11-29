@@ -113,6 +113,8 @@ MAX_INSTRUCTIONS = 4096
 MAX_METHOD_UNITS = 256 * 1024
 MAX_SWITCH_CASES = 128
 MAX_REPORTED_SWITCH_CASES = 1024
+MAX_CALL_TARGETS = 4096
+MAX_CALL_TARGET_BYTES = 2 * 1024**2
 
 
 class DexError(ValueError):
@@ -122,6 +124,8 @@ class DexError(ValueError):
 class _Dex:
     def __init__(self, data: bytes):
         self.data = data
+        self.call_targets: dict[int, tuple[dict, int]] = {}
+        self.call_target_bytes_left = MAX_CALL_TARGET_BYTES
         size, header, endian = self.unpack("III", 32)
         if size != len(data) or header != 112 or endian != 0x12345678:
             raise DexError("Invalid standard DEX header size, file size or byte order.")
@@ -204,17 +208,49 @@ class _Dex:
     def descriptor(self, index: int) -> str:
         _, return_index, offset = self.unpack("III", self.item("protos", index))
         parameters = []
+        return_type = self.type_name(return_index)
+        byte_count = 2 + len(return_type.encode("utf-8"))
         if offset:
             self.check_data(offset, 4)
             (count,) = self.unpack("I", offset)
             if count > MAX_PARAMETERS:
                 raise DexError("DEX prototype exceeds the supported parameter count.")
             self.check_data(offset + 4, count * 2)
-            parameters = [self.type_name(item) for item in self.unpack(f"{count}H", offset + 4)]
-        descriptor = f"({''.join(parameters)}){self.type_name(return_index)}"
-        if len(descriptor.encode("utf-8")) > MAX_DESCRIPTOR_BYTES:
-            raise DexError("DEX prototype exceeds the supported descriptor length.")
-        return descriptor
+            for item in self.unpack(f"{count}H", offset + 4):
+                parameter = self.type_name(item)
+                byte_count += len(parameter.encode("utf-8"))
+                if byte_count > MAX_DESCRIPTOR_BYTES:
+                    raise DexError("DEX prototype exceeds the supported descriptor length.")
+                parameters.append(parameter)
+        return f"({''.join(parameters)}){return_type}"
+
+    def method_reference(self, index: int) -> dict:
+        """Resolve the declared method ID; dynamic dispatch can select another implementation."""
+        if index not in self.call_targets:
+            if len(self.call_targets) >= MAX_CALL_TARGETS or not self.call_target_bytes_left:
+                return {"index": index, "reason": "call_target_limit"}
+            reference = {"index": index}
+            byte_count = 0
+            try:
+                owner, proto, name = self.unpack("HHI", self.item("methods", index))
+                class_name = self.type_name(owner)
+                target = f"{class_name}->{self.name(name)}{self.descriptor(proto)}"
+                if not class_name.startswith(("L", "[")) or any(ord(c) < 32 for c in target):
+                    raise DexError("Invalid declared method reference.")
+                byte_count = len(target.encode("utf-8"))
+                if byte_count <= self.call_target_bytes_left:
+                    reference["declared_target"] = target
+                else:
+                    reference["reason"] = "call_target_limit"
+                    byte_count = 0
+            except DexError:
+                reference["reason"] = "invalid_method_reference"
+            self.call_targets[index] = reference, byte_count
+        reference, byte_count = self.call_targets[index]
+        if byte_count > self.call_target_bytes_left:
+            return {"index": index, "reason": "call_target_limit"}
+        self.call_target_bytes_left -= byte_count
+        return reference
 
     def definitions(
         self, class_filter: str | None, name_filter: str | None, descriptor_filter: str | None
@@ -392,6 +428,11 @@ def _code(dex: _Dex, offset: int, version: str, limit: int, cases_left: int) -> 
                 record["payload"] = True
             else:
                 _branches(record, units, position, opcode, cases_left)
+                if 0x6E <= opcode <= 0x72 or 0x74 <= opcode <= 0x78:
+                    reference = dex.method_reference(raw[1])
+                    record["method_reference"] = reference
+                    if "reason" in reference:
+                        result.update(status="partial", diagnostic=reference["reason"])
                 cases = len(record.get("switch_cases", []))
                 cases_left -= cases
                 if cases < record.get("switch_case_count", 0):
@@ -477,7 +518,12 @@ def inspect_dex_code(
         return {**report, "status": "failed", "diagnostic": "dex_input_unavailable"}
     report["truncated"] |= any(
         method.get("diagnostic")
-        in ("switch_case_limit_reached", "instruction_limit_reached", "method_code_unit_limit")
+        in (
+            "switch_case_limit_reached",
+            "instruction_limit_reached",
+            "method_code_unit_limit",
+            "call_target_limit",
+        )
         for method in report["methods"]
     )
     if not report["methods"]:

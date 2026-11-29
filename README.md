@@ -161,6 +161,38 @@ android-apk-mcp runtime-report benchmarkData.json
 
 The summary includes metric ranges and medians from recorded runs. You can also put the JSON in the local inbox and use `summarize_android_benchmark` through MCP.
 
+## Unpack a portable project
+
+Give the tool the base APK and any installed splits. The built-in readers work offline
+with Python. The portable export runs without Java, JADX, Apktool, or Jadart.
+
+```sh
+android-apk-mcp unpack base.apk split_config.arm64_v8a.apk --out projects
+# Or export a release already in the library:
+android-apk-mcp decompile RELEASE_ID --portable --out projects
+```
+
+Open the returned `entrypoint` (an `index.html` file). Copy the entire project folder
+to move it between machines. An MCP client can call `decompile` with
+`{"release_id":"…","portable":true}`. Each export creates a fresh directory.
+
+| Inside the project | Contents |
+| --- | --- |
+| `raw/` | Original uncompressed file bytes by APK split, including DEX, assets and native libraries |
+| `members.json` | Original member names, split identities, portable paths, sizes and verified SHA-256 hashes |
+| `decoded/` | Built-in manifest and resource analysis, DEX definitions and register-level method IR |
+| `calls.html` | Static DEX call sites from recovered methods, with declared targets and instruction offsets |
+| `decoded/coverage.json` | Method recovery outcomes and analysis limits |
+
+Files with names incompatible with portable paths have a deterministic alternate filename
+under their split. Find their original names in the browser or in `members.json`.
+The exporter verifies the bytes written to disk. A failure to extract any file stops
+publication of that snapshot. The raw file set covers the supplied APKs. Code recovery
+has separate format, instruction, size and time limits. A Flutter release preserves
+the packaged assets and native binaries. The built-in DEX reader reconstructs Android
+bytecode; it cannot reconstruct the original Dart project from an AOT binary.
+Directly opening `index.html` does not require a local web server.
+
 ## Build a static project inventory
 
 Import the base APK and every split for the release, then pass the returned release ID:

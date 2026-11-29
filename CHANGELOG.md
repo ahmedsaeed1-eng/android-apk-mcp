@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add a portable, offline APK project export with verified raw files per split, a browser for built-in decoding results, and declared DEX call-site references.
+
 ## 0.4.1
 
 - Run the compiled resource table test against the Flutter APK shared with macOS by the Ubuntu build.

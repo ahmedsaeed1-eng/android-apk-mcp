@@ -75,6 +75,10 @@ def run(argv: list[str] | None = None) -> None:
     decompile.add_argument(
         "--out", type=Path, help="Output directory (defaults to a directory in the library)"
     )
+    decompile.add_argument("--portable", action="store_true", help="Export an offline project")
+    unpack = commands.add_parser("unpack", help="Unpack local APKs into a portable offline project")
+    unpack.add_argument("apk", nargs="+", type=Path, help="Base APK and optional installed splits")
+    unpack.add_argument("--out", type=Path, help="Parent directory for the new project")
     review = commands.add_parser("review-manifest", help="Review declared Android settings")
     review.add_argument("release_id")
     review.add_argument("--limit", type=int, default=50)
@@ -149,7 +153,17 @@ def run(argv: list[str] | None = None) -> None:
             result = scan_source(args.file.expanduser())
         else:
             store = ApkLibrary(args.library)
-            if args.command == "decompile":
+            if args.command == "unpack" or (args.command == "decompile" and args.portable):
+                from .portable_project import export_project
+
+                release_id = (
+                    store.import_release(args.apk)["id"]
+                    if args.command == "unpack"
+                    else args.release_id
+                )
+                out = args.out.expanduser() if args.out is not None else None
+                result = export_project(store, release_id, out=out)
+            elif args.command == "decompile":
                 from .project_decompile import decompile_release
 
                 out = args.out.expanduser() if args.out is not None else None

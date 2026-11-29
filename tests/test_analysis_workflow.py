@@ -14,7 +14,7 @@ from test_apk_library import write_fixture
 
 from android_apk_mcp.android_manifest import inspect_manifest
 from android_apk_mcp.apk_library import ApkLibrary
-from android_apk_mcp.release_analysis import ReleaseAnalysis
+from android_apk_mcp.release_analysis import ReleaseAnalysis, analysis_engines
 
 FLUTTER = lifecycle.PROJECT / "demo" / "flutter" / "out" / "flutter-arm64.apk"
 
@@ -70,6 +70,10 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
         "Build the signed Flutter and Java fixtures with the scripts in scripts/",
     )
     async def test_mcp_runs_both_engines_and_persists_a_bound_local_report(self):
+        engines = analysis_engines()
+        if engines["dex"]["status"] != "available" or not engines["dart"]["available"]:
+            # Skip before entering the MCP transport's task groups.
+            self.skipTest("Set up both local analysis engines")
         # The Windows sandbox's redirected Temp path can make decompiler
         # package paths exceed the host's 260-character limit.
         scratch = lifecycle.PROJECT / ".tools"
@@ -93,8 +97,8 @@ class AnalysisWorkflowTests(unittest.IsolatedAsyncioTestCase):
             call = lifecycle.McpLifecycleTests.call
             async with lifecycle.connect(root) as session:
                 engines = await call(self, session, "check_analysis_engines")
-                if engines["dex"]["status"] != "available" or not engines["dart"]["available"]:
-                    self.skipTest("Set up both local analysis engines")
+                self.assertEqual(engines["dex"]["status"], "available")
+                self.assertTrue(engines["dart"]["available"])
                 release = await call(
                     self, session, "import_release", filenames=[FLUTTER.name, feature.name]
                 )
