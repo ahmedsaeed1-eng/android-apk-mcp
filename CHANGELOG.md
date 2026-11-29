@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - Add a portable, offline APK project export with verified raw files per split, a browser for built-in decoding results, and declared DEX call-site references.
 - Write readable DEX class listings, link manifest components and launcher aliases to matching listings, and add local search for code, resources and members.

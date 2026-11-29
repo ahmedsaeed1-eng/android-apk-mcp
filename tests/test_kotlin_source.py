@@ -87,7 +87,13 @@ class KotlinSourceTests(unittest.TestCase):
             )
             jar = root / "probe.jar"
             compile_result = subprocess.run(
-                ["kotlinc", *map(str, root.glob("*.kt")), "-include-runtime", "-d", str(jar)],
+                [
+                    shutil.which("kotlinc"),
+                    *map(str, root.glob("*.kt")),
+                    "-include-runtime",
+                    "-d",
+                    str(jar),
+                ],
                 capture_output=True,
                 text=True,
                 timeout=90,
