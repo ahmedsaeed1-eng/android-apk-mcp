@@ -79,6 +79,11 @@ def run(argv: list[str] | None = None) -> None:
     unpack.add_argument("--out", type=Path, help="Parent directory for the new project")
     for portable_command in (unpack, decompile):
         portable_command.add_argument(
+            "--java",
+            action="store_true",
+            help="Include reconstructed Java files from JADX in the portable project",
+        )
+        portable_command.add_argument(
             "--profile",
             choices=("standard", "large"),
             help="Portable export limits (default: large). On decompile this enables portable mode.",
@@ -222,7 +227,8 @@ def run(argv: list[str] | None = None) -> None:
         else:
             store = ApkLibrary(args.library)
             if args.command == "unpack" or (
-                args.command == "decompile" and (args.portable or args.profile or args.mapping)
+                args.command == "decompile"
+                and (args.portable or args.profile or args.mapping or args.java)
             ):
                 from .portable_project import export_project
 
@@ -238,6 +244,7 @@ def run(argv: list[str] | None = None) -> None:
                     out=out,
                     profile=args.profile or "large",
                     mapping_path=args.mapping.expanduser() if args.mapping else None,
+                    include_java=args.java,
                 )
             elif args.command == "decompile":
                 from .project_decompile import decompile_release

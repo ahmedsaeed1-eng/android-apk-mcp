@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import json
 import re
+from collections import Counter
 from html import escape
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -72,6 +73,7 @@ def _read_text(path: Path, limit: int, deadline: float) -> tuple[str | None, str
 
 def write_source_evidence(root: Path, extraction: dict, deadline: float) -> dict:
     counts = {"candidates": 0, "text_files": 0, "unrecognized_files": 0, "text_bytes": 0}
+    languages = Counter()
     budget = TOTAL_PREVIEW_CHARS
     pages = []
     current = []
@@ -101,6 +103,7 @@ def write_source_evidence(root: Path, extraction: dict, deadline: float) -> dict
             status = "packaged_text" if encoding else "unrecognized_text_encoding_or_binary"
             counts["candidates"] += 1
             if encoding:
+                languages[language] += 1
                 counts["text_files"] += 1
                 counts["text_bytes"] += file["bytes"]
             else:
@@ -144,4 +147,4 @@ def write_source_evidence(root: Path, extraction: dict, deadline: float) -> dict
         f"<ul>{''.join(pages)}</ul>"
     )
     (root / "packaged-sources.html").write_text(_page("Packaged source files", body), "utf-8")
-    return counts
+    return {**counts, "text_files_by_language": dict(sorted(languages.items()))}

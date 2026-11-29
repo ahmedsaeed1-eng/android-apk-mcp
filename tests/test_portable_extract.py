@@ -26,6 +26,8 @@ class PortableExtractTests(unittest.TestCase):
                 ("nested/a/two.txt", b"lower"),
                 ("assets/CON.txt", b"device name"),
                 ("assets/RTL-مرحبا.txt", b"mapped name"),
+                ("res/2F.png", b"upper resource"),
+                ("res/2f.png", b"lower resource"),
                 ("META-INF/CERT.RSA", b"signature data"),
                 ("classes.dex", b"raw dex"),
                 ("empty", b""),
@@ -61,7 +63,8 @@ class PortableExtractTests(unittest.TestCase):
         self.assertEqual(
             files["feature", "assets/first.txt"]["path"], "raw/split-001/assets/first.txt"
         )
-        for name in ("assets/CON.txt", "assets/RTL-مرحبا.txt", "nested/a/two.txt"):
+        self.assertEqual(files[None, "res/2F.png"]["path"], "raw/base/res/2F.png")
+        for name in ("assets/CON.txt", "assets/RTL-مرحبا.txt", "nested/a/two.txt", "res/2f.png"):
             self.assertTrue(files[None, name]["path"].startswith("raw/base/~mapped/"))
 
     def test_failure_leaves_no_partial_raw_tree_or_overwritten_output(self):

@@ -75,6 +75,85 @@ class ManagedJavaTests(unittest.TestCase):
             self.assertIsNone(java.find_java(self.root))
         self.assertFalse(self.root.exists())
 
+    def test_termux_detection_requires_native_android_and_interpreter_prefix(self):
+        with (
+            patch.object(java, "TERMUX_PREFIX", self.base),
+            patch.dict(os.environ, {"PREFIX": str(self.base), "TERMUX_VERSION": "test"}),
+            patch.object(java.sys, "platform", "android"),
+        ):
+            with patch.object(java.sys, "base_prefix", str(self.root)):
+                self.assertFalse(java._in_termux())
+            with patch.object(java.sys, "base_prefix", str(self.base)):
+                self.assertTrue(java._in_termux())
+                if not hasattr(java.sys, "getandroidapilevel"):
+                    with patch.object(java.sys, "platform", "linux"):
+                        self.assertFalse(java._in_termux())
+
+    def test_termux_pkg_installs_once_and_checks_the_package_launcher(self):
+        binary_dir = self.base / "bin"
+        binary_dir.mkdir()
+        pkg = binary_dir / "pkg"
+        pkg.touch()
+        (binary_dir / "apt").touch()
+        launcher = self.base / java.TERMUX_JAVA
+        launcher.parent.mkdir(parents=True)
+
+        def probe(path):
+            self.assertEqual(path, launcher)
+            if not path.exists():
+                raise ValueError("not installed")
+            return 21
+
+        def finish(*, timeout):
+            self.assertGreater(timeout, 0)
+            launcher.touch()
+            return 0
+
+        for manager, flag in (("apt", "-y"), ("pacman", "--noconfirm")):
+            with (
+                self.subTest(manager=manager),
+                patch.object(java, "TERMUX_PREFIX", self.base),
+                patch.object(java, "_in_termux", return_value=True),
+                patch.object(java.shutil, "which", return_value=None),
+                patch.object(java, "probe_java", side_effect=probe),
+                patch.dict(
+                    os.environ,
+                    {"TERMUX_APP_PACKAGE_MANAGER": manager, "PATH": ".", "BASH_ENV": "."},
+                ),
+                patch.object(java.subprocess, "Popen") as start,
+            ):
+                start.return_value.__enter__.return_value.wait.side_effect = finish
+                self.assertIsNone(java.find_java(self.root))
+                start.assert_not_called()
+                self.assertEqual(java.ensure_java(self.root), launcher)
+                self.assertEqual(java.ensure_java(self.root), launcher)
+                start.assert_called_once()
+                self.assertEqual(start.call_args.args[0], [str(pkg), "install", flag, "openjdk-21"])
+                self.assertEqual(start.call_args.kwargs["env"]["PATH"], f"{binary_dir}:/system/bin")
+                self.assertNotIn("BASH_ENV", start.call_args.kwargs["env"])
+                self.assertEqual(start.call_args.kwargs["cwd"], self.base)
+                launcher.unlink()
+
+    def test_termux_setup_reports_failed_install_and_missing_launcher(self):
+        with (
+            patch.object(java, "TERMUX_PREFIX", self.base),
+            patch.object(java.shutil, "which", return_value=None),
+            patch.object(java, "_in_termux", return_value=True),
+            patch.object(java.subprocess, "Popen") as start,
+        ):
+            with self.assertRaisesRegex(ValueError, "Termux pkg is missing"):
+                java.ensure_java(self.root)
+            start.assert_not_called()
+            (self.base / "bin").mkdir()
+            (self.base / "bin/pkg").touch()
+            status = start.return_value.__enter__.return_value.wait
+            status.return_value = 100
+            with self.assertRaisesRegex(ValueError, "exit code 100"):
+                java.ensure_java(self.root)
+            status.return_value = 0
+            with self.assertRaisesRegex(ValueError, "working"):
+                java.ensure_java(self.root)
+
     def test_private_install_moves_and_reuses_pinned_receipt(self):
         def put_wheel(path, _tag):
             with ZipFile(path, "w") as out:

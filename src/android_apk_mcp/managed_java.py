@@ -1,4 +1,4 @@
-"""Discover Java or explicitly install a verified, relocatable private Java runtime."""
+"""Discover Java or provision a compatible runtime for the current host."""
 
 from __future__ import annotations
 
@@ -8,11 +8,14 @@ import os
 import platform
 import re
 import shutil
+import signal
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import urllib.request
+from contextlib import suppress
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -48,6 +51,8 @@ WHEELS = {
 }
 JAVA_NAME = "java.exe" if os.name == "nt" else "java"
 RECEIPT = "managed-runtime.json"
+TERMUX_PREFIX = Path("/data/data/com.termux/files/usr")
+TERMUX_JAVA = Path("lib/jvm/java-21-openjdk/bin/java")
 
 
 def managed_java_path(root: Path) -> Path:
@@ -185,6 +190,59 @@ def _managed(root):
     return java
 
 
+def _in_termux() -> bool:
+    android = sys.platform == "android" or hasattr(sys, "getandroidapilevel")
+    return android and Path(sys.base_prefix).resolve() == TERMUX_PREFIX.resolve()
+
+
+def _install_termux_java() -> Path:
+    # Use the package manager from the native interpreter's prefix, even inside a venv.
+    binary_dir = TERMUX_PREFIX / "bin"
+    pkg = binary_dir / "pkg"
+    if not pkg.is_file() or not pkg.resolve().is_relative_to(TERMUX_PREFIX.resolve()):
+        raise ValueError("Termux pkg is missing from its installation prefix.")
+    manager = os.environ.get("TERMUX_APP_PACKAGE_MANAGER") or os.environ.get(
+        "TERMUX_MAIN_PACKAGE_FORMAT"
+    )
+    pacman = manager == "pacman" or (not manager and not (binary_dir / "apt").is_file())
+    flag = "--noconfirm" if pacman else "-y"
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"BASH_ENV", "ENV", "CDPATH"} and not key.startswith("BASH_FUNC_")
+    }
+    env.update(PATH=f"{binary_dir}:/system/bin", DEBIAN_FRONTEND="noninteractive")
+    try:
+        # pkg spawns apt/pacman. A timeout must reach those children as well.
+        with subprocess.Popen(
+            [str(pkg), "install", flag, "openjdk-21"],
+            cwd=TERMUX_PREFIX,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=2,
+            stderr=2,
+            start_new_session=True,
+        ) as process:
+            try:
+                status = process.wait(timeout=900)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                raise ValueError("Timed out while installing Termux openjdk-21.") from None
+    except OSError as exc:
+        raise ValueError(f"Could not run Termux pkg: {exc}") from exc
+    if status:
+        raise ValueError(f"Termux pkg could not install openjdk-21 (exit code {status}).")
+    java = TERMUX_PREFIX / TERMUX_JAVA
+    probe_java(java)
+    return java.resolve()
+
+
 def find_java(root: Path) -> Path | None:
     """Find a working Java without downloading files or changing the environment."""
     configured = os.environ.get("MCP_JAVA_EXECUTABLE")
@@ -195,8 +253,12 @@ def find_java(root: Path) -> Path | None:
         except ValueError as error:
             raise ValueError(f"Invalid MCP_JAVA_EXECUTABLE: {error}") from error
         return path.resolve()
-    system = shutil.which("java")
-    if system:
+    candidates = [shutil.which("java")]
+    if _in_termux():
+        candidates.append(str(TERMUX_PREFIX / TERMUX_JAVA))
+    for system in candidates:
+        if not system:
+            continue
         path = Path(system).absolute()
         try:
             probe_java(path)
@@ -208,11 +270,13 @@ def find_java(root: Path) -> Path | None:
 
 
 def ensure_java(root: Path) -> Path:
-    """Install private Java only when an explicit setup operation needs it."""
+    """Install a host-compatible runtime when a setup operation needs Java."""
     root = root.expanduser().resolve()
     existing = find_java(root)
     if existing:
         return existing
+    if _in_termux():
+        return _install_termux_java()
     tag = _tag()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix=".java-stage-", dir=root) as stage:

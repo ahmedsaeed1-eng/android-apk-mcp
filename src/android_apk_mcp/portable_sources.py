@@ -50,6 +50,7 @@ def write_sources(
     )
     output = root / "sources"
     output.mkdir()
+    ir_statuses = Counter()
     current = []
     page_links = []
     used = 0
@@ -91,6 +92,7 @@ def write_sources(
                     + "\n"
                 )
                 continue
+            ir_statuses[row["ir_status"]] += 1
             if used >= total_limit:
                 counts["omitted_by_limit"] += 1
                 omissions.write(json.dumps({**origin, "reason": "source_byte_budget"}) + "\n")
@@ -206,4 +208,4 @@ def write_sources(
     (root / "sources.html").write_text(
         _page(title, intro + "<ol>" + "".join(page_links) + "</ol>"), encoding="utf-8"
     )
-    return dict(counts)
+    return {**counts, "saved_ir_status_counts": dict(sorted(ir_statuses.items()))}

@@ -180,7 +180,9 @@ def _members(archive: ZipFile, expected: dict, at: float) -> list:
         ):
             raise ValueError("APK contains an unsafe ZIP member.")
         key = unicodedata.normalize("NFC", name).casefold()
-        if key in entries:
+        # APK entry names are case-sensitive. Decoded artifacts use generated
+        # names and the portable writer maps conflicting files individually.
+        if key in entries and (directory or entries[key] or name in files):
             raise ValueError("APK contains duplicate or colliding ZIP members.")
         entries[key] = directory
         if not directory:

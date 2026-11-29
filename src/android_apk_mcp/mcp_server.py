@@ -111,15 +111,18 @@ def create_server(root: Path) -> FastMCP:
         """Start local static analysis of an archived release. Poll get_analysis with the returned ID."""
         return analyses.start(release_id=release_id, include_smali=include_smali, background=True)
 
-    @server.tool(annotations=write)
+    @server.tool(
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
+    )
     def decompile(
         release_id: str,
         portable: bool = False,
         profile: Literal["standard", "large"] | None = None,
         mapping_filename: str | None = None,
+        include_java: bool = False,
     ) -> dict[str, Any]:
-        """Export a portable project with an optional R8 mapping from the inbox, or a cached inventory."""
-        if portable or profile is not None or mapping_filename is not None:
+        """Export a portable project with optional JADX Java and an R8 mapping, or a cached inventory."""
+        if portable or profile is not None or mapping_filename is not None or include_java:
             from .portable_project import export_project
 
             return export_project(
@@ -129,6 +132,7 @@ def create_server(root: Path) -> FastMCP:
                 mapping_path=(
                     library.inbox_path(mapping_filename) if mapping_filename is not None else None
                 ),
+                include_java=include_java,
             )
 
         from .project_decompile import decompile_release

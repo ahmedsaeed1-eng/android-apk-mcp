@@ -17,6 +17,7 @@ from .portable_debug_names import write_debug_names
 from .portable_entrypoints import write_entrypoints
 from .portable_extract import extract_members
 from .portable_flutter import write_flutter
+from .portable_java import write_java
 from .portable_names import write_names
 from .portable_resources import write_resources
 from .portable_smali import write_smali
@@ -34,8 +35,9 @@ def export_project(
     out: Path | None = None,
     profile: str = "large",
     mapping_path: Path | None = None,
+    include_java: bool = False,
 ) -> dict:
-    """Publish a fresh, independently movable snapshot using only the built-in readers."""
+    """Publish a fresh, independently movable snapshot with optional JADX reconstruction."""
     limits = project_limits(profile)
     if mapping_path is not None and not mapping_path.is_file():
         raise ValueError("The selected R8/ProGuard mapping file does not exist.")
@@ -90,6 +92,12 @@ def export_project(
         }
         if mapping_path is not None:
             views["names"] = write_names(root, inventory, mapping_path, deadline, profile=profile)
+        if include_java:
+            _deadline(deadline)
+            # JADX has its own process and output budgets. Keep time for the built-in browser.
+            started = time.monotonic()
+            views["java"] = write_java(root, extraction)
+            deadline += time.monotonic() - started
         summary = {
             "tool_version": __version__,
             "profile": profile,
@@ -100,10 +108,19 @@ def export_project(
             **calls,
             **views,
             "method_status_counts": coverage["method_status_counts"],
+            "dex_definitions": coverage["dex_definitions"],
             "coverage": "decoded/coverage.json",
         }
         (root / "project.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-        write_browser(root, release["package"], extraction, inventory, deadline, profile=profile)
+        write_browser(
+            root,
+            release["package"],
+            extraction,
+            inventory,
+            deadline,
+            profile=profile,
+            summary=summary,
+        )
         _deadline(deadline)
         _publish_directory(root, target)
     return {**summary, "directory": str(target), "entrypoint": str(target / "index.html")}

@@ -22,8 +22,6 @@ def _checked(value, pattern):
 
 
 def _literal(value):
-    if "\ufffd" in value:
-        raise DexError("ambiguous_string_decoding")
     return json.dumps(value, ensure_ascii=True)
 
 
@@ -150,7 +148,7 @@ class ClassMetadata:
             elif kind == 22:
                 raise DexError("unsupported_encoded_method_handle")
             elif kind == 23:
-                value = _literal(dex.name(num))
+                value = _literal(dex.string_literal(num, max_bytes=MAX_TEXT))
             elif kind == 24:
                 value = _checked(dex.type_name(num), rf"(?:V|{TYPE})")
             elif kind in (25, 27):

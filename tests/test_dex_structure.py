@@ -162,6 +162,7 @@ class DexStructureTests(unittest.TestCase):
                     self.assertIn("native_method", reasons)
                     self.assertEqual("method_byte_limit" in reasons, profile == "standard")
                     self.assertEqual(report["java_methods"], int(profile == "large"))
+                    self.assertEqual(report["saved_ir_status_counts"], {"complete": 1})
 
     def test_generated_integer_method_compiles_and_executes(self):
         methods = iter_dex_ir(

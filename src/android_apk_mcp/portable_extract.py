@@ -19,19 +19,19 @@ DOS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])", re.IGNORECASE)
 MAX_TREE_PATH = 160
 
 
-def _relative_name(name: str, number: int, directories: dict[str, str]) -> str:
+def _relative_name(name: str, number: int, used_paths: dict[str, str]) -> str:
     parts = name.split("/")
     if len(name) <= MAX_TREE_PATH and all(
         PORTABLE_COMPONENT.fullmatch(part)
         and not DOS_DEVICE.fullmatch(part.partition(".")[0].rstrip(" "))
         for part in parts
     ):
-        # APKs may have implicit directories A/x and a/y. Preserve their
-        # distinct identities even when the destination is case-insensitive.
-        prefixes = ["/".join(parts[:end]) for end in range(1, len(parts))]
-        if all(directories.get(prefix.lower(), prefix) == prefix for prefix in prefixes):
+        # Reserve both directories and the final filename. Optimized resource
+        # names such as res/2F.xml and res/2f.xml can coexist in one APK.
+        prefixes = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
+        if all(used_paths.get(prefix.lower(), prefix) == prefix for prefix in prefixes):
             for prefix in prefixes:
-                directories[prefix.lower()] = prefix
+                used_paths[prefix.lower()] = prefix
             return name
     return f"~mapped/{number:06d}.bin"
 
@@ -67,7 +67,7 @@ def extract_members(library: ApkLibrary, release: dict, root: Path, deadline: fl
     try:
         for index, (split, part) in enumerate(sorted(release["parts"].items())):
             group = f"split-{index:03d}" if split else "base"
-            directories: dict[str, str] = {}
+            used_paths: dict[str, str] = {}
             with _archive(library, part["sha256"], deadline) as archive:
                 members = _members(archive, part["entries"], deadline)
                 if len(files) + len(members) > MAX_RELEASE_ENTRIES:
@@ -76,7 +76,7 @@ def extract_members(library: ApkLibrary, release: dict, root: Path, deadline: fl
                     raise ValueError("Portable project exceeds its uncompressed size limit.")
                 for number, member in enumerate(members, start=1):
                     _deadline(deadline)
-                    name = _relative_name(member.filename, number, directories)
+                    name = _relative_name(member.filename, number, used_paths)
                     relative = Path("raw", group, name)
                     try:
                         digest = _copy_member(archive, member, root / relative, deadline)

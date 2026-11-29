@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_dex_call_targets import invoking_fixture
+from test_dex_structure import integer_fixture
 from test_project_decompile import write_apk
 
 from android_apk_mcp import __version__
@@ -16,6 +17,39 @@ from android_apk_mcp.portable_project import export_project
 
 
 class PortableProjectTests(unittest.TestCase):
+    def test_export_distinguishes_partial_ir_method_sources_and_packaged_text(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            library = ApkLibrary(root / "library")
+            apk = write_apk(
+                root / "base.apk",
+                [
+                    ("classes.dex", integer_fixture()),
+                    ("classes2.dex", invoking_fixture(leading_nops=5000)),
+                    ("classes3.dex", b"unknown"),
+                    ("assets/Example.java", b"class Example {}"),
+                    ("assets/Other.java", b"class Other {}"),
+                    ("assets/binary.kt", b"\x00data"),
+                ],
+            )
+            release_id = library.import_release([apk])["id"]
+            result = export_project(library, release_id, profile="standard")
+            saved = json.loads((Path(result["directory"]) / "project.json").read_bytes())
+            self.assertEqual(
+                saved["sources"]["saved_ir_status_counts"], {"complete": 1, "partial": 1}
+            )
+            self.assertEqual(saved["source_evidence"]["text_files_by_language"], {"Java": 2})
+            self.assertEqual(saved["dex_definitions"]["inputs_with_unknown_totals"]["methods"], 1)
+            page = Path(result["entrypoint"]).read_text(encoding="utf-8")
+            for output in (
+                "method bodies saved 2 (complete 1, partial 1)",
+                "methods indexed 4 · DEX inputs with unknown method totals 1",
+                "unread DEX inputs 1",
+                "methods written as Java 1 · as Kotlin 1",
+                "Java files 2 · Kotlin files 0",
+            ):
+                self.assertIn(output, page)
+
     def test_cli_unpacks_every_input_and_exposes_recovered_calls_after_move(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work).resolve()

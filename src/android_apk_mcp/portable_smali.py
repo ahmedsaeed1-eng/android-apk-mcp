@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 import mmap
 import os
-import re
-from bisect import bisect_right
 from collections import Counter
 from contextlib import contextmanager
 from html import escape
@@ -21,6 +19,7 @@ from .portable_limits import view_factor
 from .portable_smali_payloads import payload_labels, payload_lines
 from .project_decompile import _deadline
 from .release_analysis import DEX
+from .smali_debug import debug_directives
 from .smali_metadata import NAME, OBJECT, TYPE, ClassMetadata, _checked, _literal, _ref
 
 CLASS_FLAGS = {key: METHOD_FLAGS[key] for key in (1, 0x10, 0x400, 0x1000)}
@@ -39,7 +38,7 @@ def _flags(word, known):
     return "".join(text + " " for bit, text in known.items() if word & bit)
 
 
-def _operands(dex, row, registers):
+def _operands(dex, row, registers, string_limit=MAX_CLASS_BYTES):
     op, words = row["opcode"], row["units"]
     byte = words[0] >> 8
     a, b = byte & 15, byte >> 4
@@ -63,7 +62,7 @@ def _operands(dex, row, registers):
         return v(byte)
     if 0x12 <= op <= 0x19:
         if op == 0x12:
-            return f"{v(a)}, {_signed(b,4)}"
+            return f"{v(a)}, {_signed(b, 4)}"
         value = sum(word << (16 * i) for i, word in enumerate(words[1:]))
         value = _signed(value, 16 * (len(words) - 1))
         if op == 0x15:
@@ -73,7 +72,7 @@ def _operands(dex, row, registers):
         return f"{v(byte)}, {value}{'L' if op in {0x18, 0x19} else ''}"
     if op in {0x1A, 0x1B}:
         index = words[1] | (words[2] << 16 if op == 0x1B else 0)
-        return f"{v(byte)}, {_literal(dex.name(index))}"
+        return f"{v(byte)}, {_literal(dex.string_literal(index, max_bytes=string_limit))}"
     if op in {0x1C, 0x1F, 0x22}:
         return f"{v(byte)}, {_checked(dex.type_name(words[1]), TYPE)}"
     if op in {0x20, 0x23}:
@@ -89,7 +88,7 @@ def _operands(dex, row, registers):
         return f"{v(byte)}, {v(words[1] & 255)}, {v(words[1] >> 8)}"
     if 0x52 <= op <= 0x6D:
         args = f"{v(a)}, {v(b)}" if op <= 0x5F else v(byte)
-        return f"{args}, {_ref(dex,'fields',words[1])}"
+        return f"{args}, {_ref(dex, 'fields', words[1])}"
     if op in {0x24, 0x25} or 0x6E <= op <= 0x72 or 0x74 <= op <= 0x78:
         if op == 0x24 or 0x6E <= op <= 0x72:
             if b > 5:
@@ -97,7 +96,7 @@ def _operands(dex, row, registers):
             indexes = [(words[2] >> (4 * i)) & 15 for i in range(4)] + [a]
             args = ", ".join(v(i) for i in indexes[:b])
         else:
-            args = f"{v(words[2])} .. {v(words[2]+byte-1)}" if byte else ""
+            args = f"{v(words[2])} .. {v(words[2] + byte - 1)}" if byte else ""
         if op in {0x24, 0x25}:
             target = _checked(dex.type_name(words[1]), TYPE)
             if not target.startswith("[") or target in {"[D", "[J"}:
@@ -106,76 +105,10 @@ def _operands(dex, row, registers):
             target = _ref(dex, "methods", words[1])
         return "{" + args + "}, " + target
     if 0xD0 <= op <= 0xD7:
-        return f"{v(a)}, {v(b)}, {_signed(words[1],16)}"
+        return f"{v(a)}, {v(b)}, {_signed(words[1], 16)}"
     if 0xD8 <= op <= 0xE2:
-        return f"{v(byte)}, {v(words[1] & 255)}, {_signed(words[1] >> 8,8)}"
+        return f"{v(byte)}, {v(words[1] & 255)}, {_signed(words[1] >> 8, 8)}"
     raise DexError("unsupported_opcode_" + row["mnemonic"])
-
-
-def _debug_lines(dex, offset, signature, static, instructions, units, deadline, event_limit):
-    """Recover parameter names and line/marker positions on actual instruction boundaries."""
-    params = []
-    positions = {}
-    counts = Counter()
-    if not offset:
-        return params, positions, counts
-    line, offset = dex.uleb(offset)
-    n, offset = dex.uleb(offset)
-    types = re.findall(TYPE, signature[1 : signature.index(")")])
-    if n != len(types):
-        raise DexError("debug_parameter_count")
-    p = 0 if static else 1
-    for typ in types:
-        name, offset = dex.uleb(offset)
-        if name:
-            params.append(f"    .param p{p}, {_literal(dex.name(name-1))}")
-        p += 2 if typ in {"J", "D"} else 1
-    starts = [row["offset"] for row in instructions]
-    boundaries = set(starts) | {units}
-    address = 0
-    for step in range(event_limit):
-        if step % 128 == 0:
-            _deadline(deadline)
-        dex.check_data(offset, 1)
-        op = dex.data[offset]
-        offset += 1
-        if op == 0:
-            return params, positions, counts
-        if op == 1:
-            delta, offset = dex.uleb(offset)
-            address += delta
-        elif op == 2:
-            delta, offset = dex.sleb(offset)
-            line += delta
-        elif op in {7, 8}:
-            if address not in boundaries:
-                raise DexError("unaligned_debug_address")
-            positions.setdefault(address, []).append(
-                "    .prologue" if op == 7 else "    .epilogue"
-            )
-        elif op >= 10:
-            address += (op - 10) // 15
-            line += -4 + (op - 10) % 15
-            if not 0 <= line <= 0x7FFFFFFF:
-                raise DexError("invalid_debug_position")
-            if address in boundaries:
-                positions.setdefault(address, []).append(f"    .line {line}")
-            elif address > units:
-                # R8 can share a position table between methods of different sizes.
-                counts["trailing_line_positions"] += 1
-            else:
-                # Smali cannot assemble a directive inside a multi-unit instruction.
-                # Retain its exact coordinate as text without moving the directive.
-                start = starts[bisect_right(starts, address) - 1]
-                positions.setdefault(start, []).append(
-                    f"    # DEX debug line {line} at code-unit offset 0x{address:x}"
-                )
-                counts["interior_line_positions"] += 1
-        else:
-            raise DexError("unsupported_debug_local_or_file")
-        if address > 0xFFFFFFFF:
-            raise DexError("debug_address_overflow")
-    raise DexError("debug_event_limit")
 
 
 def _method(
@@ -186,6 +119,7 @@ def _method(
     instruction_limit=MAX_INSTRUCTIONS,
     progress=None,
     metadata=None,
+    class_text_limit=MAX_CLASS_BYTES,
 ):
     name = _checked(dex.name(definition.name), NAME + "|<init>|<clinit>")
     sig = _checked(dex.descriptor(definition.signature), rf"\((?:{TYPE})*\)(?:V|{TYPE})")
@@ -226,18 +160,22 @@ def _method(
         for catches in handlers.values():
             labels.update(clause["target"] for clause in catches)
         yield f"    .registers {result['registers']}"
-        params, positions, counts = _debug_lines(
-            dex, debug, sig, flags & 8, instructions, size, deadline, 2 * instruction_limit
+        params, positions, counts, debug_error = debug_directives(
+            dex, debug, sig, flags & 8, result, deadline, 2 * instruction_limit, class_text_limit
         )
+        if debug_error:
+            yield f"    # Incomplete DEX debug stream: {debug_error}"
+            if progress is not None:
+                errors = progress.setdefault("debug_stream_errors", {})
+                errors[debug_error] = errors.get(debug_error, 0) + 1
         if params_offset:
             yield from metadata.parameter_lines(params_offset, params, sig, flags & 8)
         else:
             yield from params
         if counts:
             yield (
-                f"    # Partial .line metadata. Original DEX debug_info_item at byte offset "
-                f"0x{debug:x}. {counts['interior_line_positions']} positions inside instructions "
-                f"and {counts['trailing_line_positions']} beyond this method."
+                f"    # Partial debug metadata. Original DEX debug_info_item at byte offset "
+                f"0x{debug:x}. " + ", ".join(f"{key}={value}" for key, value in counts.items())
             )
             if progress is not None:
                 progress["partial_debug_methods"] = 1 + progress.get("partial_debug_methods", 0)
@@ -252,7 +190,7 @@ def _method(
                     dex, offset + 16, row, switches, result["registers"], deadline
                 )
                 continue
-            operands = _operands(dex, row, result["registers"])
+            operands = _operands(dex, row, result["registers"], class_text_limit)
             yield ("    " + row["mnemonic"] + " " + operands).rstrip()
         yield from positions.get(size, ())
         if size in labels:
@@ -272,7 +210,16 @@ def _method(
 
 
 def _class_lines(
-    dex, index, type_id, data_offset, owner, version, deadline, progress, instruction_limit
+    dex,
+    index,
+    type_id,
+    data_offset,
+    owner,
+    version,
+    deadline,
+    progress,
+    instruction_limit,
+    class_text_limit=MAX_CLASS_BYTES,
 ):
     _, flags, parent, interfaces, source, annotations, _, values = dex.unpack(
         "8I", dex.item("classes", index)
@@ -285,7 +232,7 @@ def _class_lines(
     else:
         yield f".super {_checked(dex.type_name(parent), OBJECT)}"
     if source != 0xFFFFFFFF:
-        yield ".source " + _literal(dex.name(source))
+        yield ".source " + _literal(dex.string_literal(source, max_bytes=class_text_limit))
     if interfaces:
         dex.check_data(interfaces, 4)
         (count,) = dex.unpack("I", interfaces)
@@ -309,7 +256,16 @@ def _class_lines(
         elif item.kind == "method":
             yield ""
             progress["method"] = dex.name(item.name) + dex.descriptor(item.signature)
-            yield from _method(dex, item, version, deadline, instruction_limit, progress, metadata)
+            yield from _method(
+                dex,
+                item,
+                version,
+                deadline,
+                instruction_limit,
+                progress,
+                metadata,
+                class_text_limit,
+            )
             progress["decoded_methods"] += 1
             progress.pop("method")
     metadata.finished()
@@ -327,13 +283,15 @@ def _mapped_dex(path: Path, expected_bytes: int):
 def write_smali(
     root: Path, extraction: dict, deadline: float, *, profile: str = "standard"
 ) -> dict:
-    """Emit whole class bodies and track DEX line positions outside Smali boundaries."""
+    """Emit whole class bodies and report DEX debug metadata fidelity separately."""
     scale = view_factor(profile)
     limits = dex_scan_limits(profile)
     (root / "smali").mkdir()
     generated = skipped = scanned = consumed = size = 0
     reasons = Counter()
     partial_debug_classes = 0
+    partial_line_classes = 0
+    debug_errors = Counter()
     batches = []
     links = []
     pages = []
@@ -411,6 +369,7 @@ def write_smali(
                             deadline,
                             progress,
                             limits.method_instructions,
+                            MAX_CLASS_BYTES * scale,
                         ):
                             encoded = (line + "\n").encode("utf-8")
                             if len(lines) + len(encoded) > min(
@@ -437,14 +396,28 @@ def write_smali(
                         generated += 1
                         dex_report["generated"] += 1
                         rec.update(
-                            status="generated", path=path.as_posix(), debug_positions="preserved"
+                            status="generated",
+                            path=path.as_posix(),
+                            debug_positions="preserved",
+                            debug_metadata="preserved",
                         )
                         detail = ""
                         if progress.get("partial_debug_methods"):
                             partial_debug_classes += 1
                             dex_report["partial_debug_classes"] += 1
-                            rec["debug_positions"] = "partial"
-                            detail = " · partial .line metadata"
+                            rec["debug_metadata"] = "partial"
+                            debug_errors.update(progress.get("debug_stream_errors", {}))
+                            if any(
+                                progress.get(key)
+                                for key in (
+                                    "interior_line_positions",
+                                    "trailing_line_positions",
+                                    "incomplete_debug_streams",
+                                )
+                            ):
+                                rec["debug_positions"] = "partial"
+                                partial_line_classes += 1
+                            detail = " · partial debug metadata"
                         links.append(
                             f'<li><a href="{quote(path.as_posix())}">{escape(owner)}</a> · {escape(entry["split"] or "base")} / {escape(entry["member"])}{detail}</li>'
                         )
@@ -459,7 +432,8 @@ def write_smali(
     info = {
         "smali_generated_classes": generated,
         "smali_partial_debug_classes": partial_debug_classes,
-        "smali_classes_with_all_line_positions": generated - partial_debug_classes,
+        "smali_classes_with_all_line_positions": generated - partial_line_classes,
+        "smali_debug_stream_errors": dict(debug_errors),
         "smali_skipped_classes": skipped,
         "smali_unexamined_classes": sum(b.get("unexamined", 0) for b in batches),
         "smali_unread_dex": sum("reason" in b for b in batches),
@@ -474,8 +448,8 @@ def write_smali(
         f"<p>{generated:,} class files emitted · {skipped:,} examined classes skipped · "
         f"{info['smali_unexamined_classes']:,} classes beyond the scan limit · "
         f"{info['smali_unread_dex']:,} DEX files unavailable.</p>"
-        f"<p>{partial_debug_classes:,} emitted classes contain partial .line metadata. "
-        "Comments identify original DEX debug streams and line positions inside instructions. "
+        f"<p>{partial_debug_classes:,} emitted classes contain partial debug metadata. "
+        "Their method comments identify the original debug streams and affected events. "
         "The packaged DEX preserves the full debug streams.</p>"
         "<p>Classes containing unsupported metadata or instructions are recorded in coverage. "
         "Assembly is a separate validation step.</p>"

@@ -187,6 +187,45 @@ def _named_items(root: Path, inventory: Path):
             raise ValueError("Name mapping index has extra DEX definitions.")
 
 
+def _code_coverage(summary: dict) -> str:
+    smali = summary["smali"]
+    known_classes = sum(dex.get("declared_classes", 0) for dex in smali["smali_dex"])
+    sources = summary["sources"]
+    indexed = sources["methods_indexed"]
+    ir = sources["saved_ir_status_counts"]
+    definitions = summary["dex_definitions"]
+    unknown = definitions["inputs_with_unknown_totals"].get("methods", 0)
+    scope = (
+        f"methods indexed {indexed:,} · DEX inputs with unknown method totals {unknown:,}"
+        if unknown
+        else f"methods indexed {indexed:,} / {definitions['known_totals'].get('methods', 0):,} declared"
+    )
+    packaged = summary["source_evidence"]["text_files_by_language"]
+    rows = [
+        f"<li><b>Smali</b> · classes emitted {smali['smali_generated_classes']:,} / "
+        f"{known_classes:,} declared in readable DEX inputs · "
+        f"skipped {smali['smali_skipped_classes']:,} · unexamined {smali['smali_unexamined_classes']:,} · "
+        f"unread DEX inputs {smali['smali_unread_dex']:,} · "
+        f"emitted with partial debug metadata {smali['smali_partial_debug_classes']:,}</li>",
+        f"<li><b>Register IR</b> · method bodies saved {sum(ir.values()):,} "
+        f"(complete {ir.get('complete', 0):,}, partial {ir.get('partial', 0):,}) · {scope}</li>",
+        f"<li><b>Standalone method reconstructions</b> · methods written as Java {sources['java_methods']:,} "
+        f"· as Kotlin {sources['kotlin_methods']:,}</li>",
+    ]
+    if "java" in summary:
+        java = summary["java"]
+        rows.append(
+            f"<li><b>JADX class-oriented Java</b> · source files {java['source_files']:,} · "
+            f"fallback files {java['fallback_source_files']:,} · "
+            f"DEX processing status <code>{escape(java['status'])}</code></li>"
+        )
+    rows.append(
+        f"<li><b>Source text packaged in the APKs</b> · Java files {packaged.get('Java', 0):,} · "
+        f"Kotlin files {packaged.get('Kotlin', 0):,}</li>"
+    )
+    return "<section><h2>Code recovery</h2><ul>" + "".join(rows) + "</ul></section>"
+
+
 def write_browser(
     root: Path,
     package: str,
@@ -195,6 +234,7 @@ def write_browser(
     deadline: float,
     *,
     profile: str = "standard",
+    summary: dict | None = None,
 ) -> None:
     """Write entirely local links and escaped views into a fresh staged export."""
     root = root.resolve()
@@ -283,16 +323,19 @@ def write_browser(
         f"<h1>{escape(package)}</h1>",
         f"<p>{sections[0].count:,} original files · {sections[1].count:,} DEX definitions</p>",
         '<nav><a href="search.html">Search project</a>'
-        f'<a href="{quote(inventory.name)}/coverage.json">Recovery coverage</a>'
+        f'<a href="{quote(inventory.name)}/coverage.json">Static inventory coverage</a>'
         f'<a href="{quote(inventory.name)}/index.json">Decoded index</a></nav>',
     ]
+    if summary is not None:
+        body.append(_code_coverage(summary))
     for filename, label in (
         ("audit.html", "Review manifest security settings"),
         ("names.html", "Browse supplied name mapping"),
         ("debug-names.html", "Browse DEX debug names"),
         ("packaged-sources.html", "Browse packaged source files"),
         ("symbols.html", "Browse native symbols"),
-        ("sources.html", "Browse reconstructed source"),
+        ("sources.html", "Browse reconstructed methods"),
+        ("java.html", "Browse class-oriented Java from JADX"),
         ("smali.html", "Browse Smali listings"),
         ("classes.html", "Browse DEX class listings"),
         ("calls.html", "Browse DEX call sites"),

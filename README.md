@@ -57,6 +57,8 @@ The portable exporter reads DEX and resources directly with the built-in Python 
 
 ```sh
 android-apk-mcp unpack app.apk --out projects
+# Include class-level Java from the supplied DEX files in the same project:
+android-apk-mcp unpack app.apk --java --out projects
 # For a split installation:
 android-apk-mcp unpack base.apk split_config.arm64_v8a.apk --out projects
 # Resolve retained class, field and method definitions with the map from this build:
@@ -69,7 +71,8 @@ Open the returned `entrypoint` (`index.html`) directly on the same computer. To 
 or transfer the project, copy the entire generated directory. An MCP client can call `decompile` with
 `{"release_id":"…","portable":true}`. To supply a mapping over MCP, put the build's
 mapping file in the library inbox and pass `"mapping_filename":"mapping.txt"`.
-Each export creates a fresh directory.
+To include the Java view over MCP, pass `"include_java":true`. Each export creates a
+fresh directory. After upgrading, open the entrypoint printed by the new run.
 
 | Inside the project | Contents |
 | --- | --- |
@@ -80,6 +83,7 @@ Each export creates a fresh directory.
 | `calls.html` | Static DEX call sites from recovered methods, with declared targets and instruction offsets |
 | `classes.html`, `classes.ndjson` | Browse and copy readable per-class DEX listings with fields, signatures and recovered method bodies |
 | `sources.html`, `sources/index.ndjson` | Inspect structured pseudocode or a register listing, register SSA data and eligible standalone Java/Kotlin method reconstructions |
+| `java.html` (with `--java`) | Open class-level Java reconstructed by JADX for the supplied DEX files and inspect engine diagnostics and low-level fallback files |
 | `smali.html`, `smali-coverage.json` | Open built-in Smali output for supported classes and read the reasons for skipped classes |
 | `names.html`, `names.ndjson` | With a supplied mapping, find the DEX and original names side by side, inspect ambiguous matches and open method artifacts |
 | `debug-names.html` | Inspect parameter names and local register lifetimes preserved in DEX debug streams |
@@ -102,8 +106,11 @@ bytecode. AOT binaries contain compiled Dart, and the portable export preserves 
 for separate analysis.
 
 An APK can contain actual source files, compiled code, or both. The packaged-source
-view links to exact bytes and hashes. Reconstructed Java/Kotlin describes supported
-DEX method bodies. A compiler can discard comments, rewrite control flow, and merge
+view links to exact bytes and hashes. The built-in Java and Kotlin source views show
+supported DEX method bodies. The optional Java view uses JADX on each DEX and
+keeps its output in the portable directory. A Java file can contain several nested
+classes. Recovering a file does not establish that its methods compile or that it
+matches the developer's original source. A compiler can discard comments, rewrite control flow, and merge
 or remove methods. R8 can also rename surviving definitions. Supply the mapping from
 the same build to recover those names. The mapping report records its SHA-256 and
 shows which DEX signatures match. It cannot verify that the supplied mapping came
@@ -122,9 +129,11 @@ The signature and operations must fit the supported integer, boolean or void cas
 Each wrapper uses `invoke`; the source index maps it to its original DEX method and split.
 Other recovered methods remain available as pseudocode or register listings. The
 built-in Smali writer handles packed and sparse switches, inline array data, typed
-array construction, annotations and encoded static values. Each class record shows
-whether it was emitted and flags debug-line positions that Smali directives cannot
-express at their original offsets. Raw DEX files remain available for every supplied split.
+array construction, annotations and encoded static values. It emits local variable
+scopes, generic signatures, source-file changes and line numbers at representable
+addresses. Each class record in `smali.ndjson` distinguishes omitted code from
+emitted code with partial debug information. The raw DEX retains the original debug
+stream for each method.
 
 ## Analyze an APK or a device
 
@@ -145,11 +154,16 @@ Use `import`, `list`, `compare`, and `export` to work with archived versions. Se
 
 ### Optional analysis engines
 
-The full installer prepares JADX for reconstructed Java, Apktool for Smali, and Jadart with Capstone for supported Flutter snapshots, and ADB for USB import. The CLI and MCP server use the same per-user engine cache. Read-only engine checks and the built-in portable exporter work offline without initiating engine downloads.
+The full installer prepares JADX for reconstructed Java, Apktool for Smali, and Jadart with Capstone for supported Flutter snapshots, and ADB for USB import. The CLI and MCP server use the same per-user engine cache. The default built-in export runs offline. The optional `--java` export prepares JADX on first use and requires internet for missing dependencies. Its finished project opens offline.
 
 To prefetch all engines into the cache from an installed Python package, run `android-apk-mcp setup-engines`. To prefetch one, use `--only jadx`, `--only apktool`, `--only jadart`, or `--only adb`. A failed download is reported per component and can be retried. For a built-in-only source installation, pass `--core-only` to the Bash installer or `-CoreOnly` to PowerShell. Set `ANDROID_APK_MCP_AUTO_SETUP=0` in a client's environment to disable automatic first-use downloads.
 
 The private Java download supports Windows x64, macOS 11+ on Intel or Apple Silicon, and 64-bit Linux with glibc 2.17+ on x86 or ARM. The Google ADB bundle supports Windows, macOS and glibc Linux x86-64. Other hosts can use compatible system installations.
+
+On native Termux, `unpack --java` reuses a working Java runtime or installs
+`openjdk-21` through the Termux package manager on first use. Check `java.html` for
+the engine status if package installation or the JADX download fails. The default
+built-in Smali exporter runs with Python alone.
 
 Advanced installations can set `ANDROID_APK_MCP_TOOLS` to an absolute cache directory. Existing `MCP_JADX_JAR`, `MCP_APKTOOL_JAR`, `MCP_JADART_EXE` and `MCP_JAVA_EXECUTABLE` overrides remain supported. See [Third-party components](THIRD_PARTY.md) for pinned sources.
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+- Preserve DEX local variable scopes, generic signatures, source-file changes and debug markers in native Smali output. A debug stream that cannot be represented in full gets a diagnostic while the class instructions remain available.
+- Decode long string constants, static initializers and annotation values under their own output budgets, preserving the original UTF-16 units.
+- Show the coverage of each output in the offline project, including emitted Smali classes, method IR, standalone method reconstructions and source files packaged by the app developer.
+- Add `unpack --java` and MCP `decompile(include_java=true)` to include class-level JADX output alongside the native Smali and resources in the same portable directory.
+- On native Termux, prepare OpenJDK through the Termux package manager when the Java engine needs a runtime.
+- Export APKs with distinct resource names that differ only by case. Both files keep their exact bytes and have separate paths even on case-insensitive filesystems.
+
 ## 0.8.0
 
 - Inspect GNU ELF build IDs and display supported C++ symbols by namespace and parameter type in portable native reports.

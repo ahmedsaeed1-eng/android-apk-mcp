@@ -106,6 +106,8 @@ VERSIONS = {"035", "037", "038", "039", "040"}
 MAX_DEX_BYTES = 128 * 1024**2
 MAX_TABLE_ITEMS = 1_000_000
 MAX_NAME_BYTES = 2048
+MAX_LITERAL_BYTES = 2 * 1024**2
+_FOUR_BYTE_UTF8 = re.compile(rb"[\xf0-\xff]")
 MAX_PARAMETERS = 255
 MAX_DESCRIPTOR_BYTES = 4096
 MAX_METHODS = 200
@@ -209,22 +211,34 @@ class _Dex:
         raise DexError("Invalid DEX SLEB128 value.")
 
     def name(self, index: int) -> str:
+        return self._string(index, MAX_NAME_BYTES, identifier=True)
+
+    def string_literal(self, index: int, max_bytes: int = MAX_LITERAL_BYTES) -> str:
+        """Read a DEX string value, preserving all UTF-16 code units for Smali."""
+        return self._string(index, max_bytes, identifier=False)
+
+    def _string(self, index: int, max_bytes: int, *, identifier: bool) -> str:
         (offset,) = self.unpack("I", self.item("strings", index))
         units, offset = self.uleb(offset)
-        boundary = min(offset + MAX_NAME_BYTES + 1, self.data_offset + self.data_size)
+        boundary = min(offset + max_bytes + 1, self.data_offset + self.data_size)
         end = self.data.find(b"\0", offset, boundary)
         if end < 0:
-            raise DexError("DEX identifier is not terminated within the name limit.")
+            if identifier:
+                raise DexError("DEX identifier is not terminated within the name limit.")
+            raise DexError("DEX string literal is not terminated within the string budget.")
+        kind = "identifier" if identifier else "string literal"
+        data = self.data[offset:end]
+        # DEX encodes supplementary characters as a pair of three-byte surrogate units.
+        if _FOUR_BYTE_UTF8.search(data):
+            raise DexError(f"Invalid modified UTF-8 DEX {kind}.")
         try:
-            text = (
-                self.data[offset:end].replace(b"\xc0\x80", b"\0").decode("utf-8", "surrogatepass")
-            )
+            text = data.replace(b"\xc0\x80", b"\0").decode("utf-8", "surrogatepass")
             utf16 = text.encode("utf-16-le", "surrogatepass")
             if len(utf16) != units * 2:
-                raise DexError("DEX identifier length does not match its declaration.")
-            return utf16.decode("utf-16-le", errors="replace")
+                raise DexError(f"DEX {kind} length does not match its declaration.")
+            return utf16.decode("utf-16-le", errors="replace" if identifier else "surrogatepass")
         except UnicodeError as error:
-            raise DexError("Invalid modified UTF-8 DEX identifier.") from error
+            raise DexError(f"Invalid modified UTF-8 DEX {kind}.") from error
 
     def type_name(self, index: int) -> str:
         (name_index,) = self.unpack("I", self.item("types", index))
