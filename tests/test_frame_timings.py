@@ -102,7 +102,9 @@ class FrameTimingsTests(unittest.TestCase):
                     {"serial": "two", "state": "unauthorized"},
                 ],
             ),
-            patch.object(timings, "_run", return_value=section(OLD, "0,1,1,2,")) as run,
+            patch.object(
+                timings, "_run", side_effect=[section(OLD, "0,1,1,2,"), "21.00 12.34"]
+            ) as run,
         ):
             with self.assertRaisesRegex(AdbError, "Multiple"):
                 timings.capture_frame_timings("com.example.app")
@@ -110,7 +112,12 @@ class FrameTimingsTests(unittest.TestCase):
                 timings.capture_frame_timings("com.example.app", "two")
             run.assert_not_called()
             result = timings.capture_frame_timings("com.example.app", "one")
-            arguments = run.call_args.args[1]
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(
+                run.call_args_list[1].args[1], ["-s", "one", "shell", "cat", "/proc/uptime"]
+            )
+            self.assertEqual(result["clock_validation"], "device_uptime")
+            arguments = run.call_args_list[0].args[1]
             self.assertEqual(arguments[:3], ["-s", "one", "shell"])
             self.assertIn("dumpsys gfxinfo com.example.app framestats", arguments[3])
             self.assertNotIn("reset", arguments[3])
@@ -130,3 +137,48 @@ class FrameTimingsTests(unittest.TestCase):
             finder.assert_not_called()
         with patch.object(timings, "MAX_BYTES", 8), self.assertRaisesRegex(ValueError, "8 MiB"):
             self.saved("123456789")
+
+    def test_live_excludes_future_clock_anomaly_and_keeps_real_slow_frame(self):
+        dump = section(
+            NEW,
+            "0,90000000000,80000000000,1000000000,",
+            "0,72904423491152641,81000000000,2000000000,",
+            "0,97009999999,100000000000,97000000000,",
+            "0,97010000000,100000000000,97000000000,",
+        )
+        with (
+            patch.object(timings, "_find_adb", return_value="adb"),
+            patch.object(
+                timings, "_list_devices", return_value=[{"serial": "one", "state": "device"}]
+            ),
+            patch.object(timings, "_run", side_effect=[dump, "97.00 124.75\n"]),
+        ):
+            result = timings.capture_frame_timings("com.example.app")
+        self.assertEqual(result["device_uptime_upper_bound_ns"], 97_009_999_999)
+        self.assertEqual(result["timestamps_after_uptime_rows"], 2)
+        self.assertEqual(result["observed_frames"], 2)
+        self.assertEqual(result["elapsed_ns"]["p99"], 89_000_000_000)
+        self.assertEqual(result["deadline_compared_frames"], 2)
+        self.assertEqual(result["deadline_missed_frames"], 1)
+        saved = self.saved(dump)
+        self.assertEqual(saved["clock_validation"], "unverified")
+        self.assertIsNone(saved["device_uptime_upper_bound_ns"])
+        self.assertEqual(saved["observed_frames"], 4)
+
+    def test_precise_uptime_and_rejection_of_unavailable_clock_reference(self):
+        self.assertEqual(timings._uptime_upper_bound_ns("1.123456789 0.00"), 1_123_456_789)
+        self.assertEqual(timings._uptime_upper_bound_ns("0.00 0.00"), 9_999_999)
+        self.assertEqual(timings._uptime_upper_bound_ns("9 0"), 9_999_999_999)
+        for value in ("", "-1.0 0", "not-a-number", "NaN 0", "1e19 0", "9999999999.99 0"):
+            with self.subTest(value=value), self.assertRaises(AdbError):
+                timings._uptime_upper_bound_ns(value)
+        for failure in ("Unavailable", AdbError("The selected Android device disconnected.")):
+            with (
+                patch.object(timings, "_find_adb", return_value="adb"),
+                patch.object(
+                    timings, "_list_devices", return_value=[{"serial": "one", "state": "device"}]
+                ),
+                patch.object(timings, "_run", side_effect=[section(OLD, "0,10,10,20,"), failure]),
+                self.assertRaises(AdbError),
+            ):
+                timings.capture_frame_timings("com.example.app")

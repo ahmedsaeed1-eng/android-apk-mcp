@@ -47,7 +47,24 @@ def _columns(line: str) -> list[str]:
     return cells
 
 
-def _summarize(text: str) -> dict:
+def _uptime_upper_bound_ns(output: str) -> int:
+    # Linux prints truncated BOOTTIME in seconds. Add the uncertainty from its
+    # last printed digit to get an inclusive upper bound in integer nanoseconds.
+    fields = output.split() if len(output) <= 128 else []
+    match = re.fullmatch(r"([0-9]{1,10})(?:\.([0-9]{1,9}))?", fields[0]) if fields else None
+    if not match:
+        raise AdbError(
+            "Android returned an invalid device uptime; frame timestamps could not be verified."
+        )
+    fraction = match[2] or ""
+    quantum = 10 ** (9 - len(fraction))
+    bound = int(match[1]) * 10**9 + int(fraction or "0") * quantum + quantum - 1
+    if bound > MAX_INT64:
+        raise AdbError("Android returned an out-of-range device uptime.")
+    return bound
+
+
+def _summarize(text: str, uptime_bound_ns: int | None = None) -> dict:
     durations = []
     counts = {
         "profile_sections": 0,
@@ -58,6 +75,7 @@ def _summarize(text: str) -> dict:
         "invalid_rows": 0,
         "unavailable_rows": 0,
         "unmatched_timestamp_rows": 0,
+        "timestamps_after_uptime_rows": 0,
         "deadline_compared_frames": 0,
         "deadline_missed_frames": 0,
     }
@@ -109,6 +127,11 @@ def _summarize(text: str) -> dict:
         if not _timestamp(start) or not _timestamp(end):
             counts["unavailable_rows"] += 1
             continue
+        # IntendedVsync and FrameCompleted describe events already observed. A
+        # FrameDeadline is a target and may legitimately lie after the snapshot.
+        if uptime_bound_ns is not None and max(start, end) > uptime_bound_ns:
+            counts["timestamps_after_uptime_rows"] += 1
+            continue
         if end < start:
             counts["unmatched_timestamp_rows"] += 1
             continue
@@ -131,6 +154,8 @@ def _summarize(text: str) -> dict:
     return {
         "format": "android-gfxinfo-framestats",
         "status": "available" if observed else "unavailable",
+        "clock_validation": "device_uptime" if uptime_bound_ns is not None else "unverified",
+        "device_uptime_upper_bound_ns": uptime_bound_ns,
         "observed_frames": observed,
         "elapsed_ns": {
             "min": durations[0] if observed else None,
@@ -181,4 +206,12 @@ def capture_frame_timings(package: str, serial: str | None = None) -> dict:
     )
     if len(output.encode("utf-8")) > MAX_BYTES:
         raise AdbError("Android frame report exceeds 8 MiB.")
-    return {"package": package, **_summarize(output)}
+    # Capture on the same transport after gfxinfo so every recorded monotonic
+    # event predates this boot-time sample, including on a device that suspended.
+    uptime = _run(
+        adb,
+        ["-s", device, "shell", "cat", "/proc/uptime"],
+        operation="reading Android device uptime",
+        timeout=10,
+    )
+    return {"package": package, **_summarize(output, _uptime_upper_bound_ns(uptime))}

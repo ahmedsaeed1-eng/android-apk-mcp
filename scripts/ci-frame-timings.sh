@@ -76,13 +76,21 @@ read -r x y <<<"$point"
 "${target[@]}" shell dumpsys gfxinfo "$package" reset >/dev/null
 for _ in {1..8}; do "${target[@]}" shell input tap "$x" "$y"; done
 android-apk-mcp frame-timings --package "$package" --serial "$serial" | tee "$work/frames.json"
-python - "$work/frames.json" <<'PY'
+# Confirm all reported intervals fit inside the independently sampled lifetime of this guest.
+"${target[@]}" exec-out cat /proc/uptime >"$work/uptime"
+python - "$work/frames.json" "$work/uptime" <<'PY'
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 report = json.loads(Path(sys.argv[1]).read_text())
 assert report["package"] == "org.mcp.demo" and report["format"] == "android-gfxinfo-framestats", report
 assert report["status"] == "available" and report["observed_frames"] > 0, report
-assert 0 < report["elapsed_ns"]["p50"] <= report["elapsed_ns"]["max"], report
+guest_uptime = Decimal(Path(sys.argv[2]).read_text().split()[0])
+# Linux publishes /proc/uptime truncated to hundredths of a second.
+upper_ns = int((guest_uptime + Decimal("0.01")) * 1_000_000_000)
+assert report["clock_validation"] == "device_uptime", report
+assert 0 < report["device_uptime_upper_bound_ns"] <= upper_ns, report
+assert 0 < report["elapsed_ns"]["p50"] <= report["elapsed_ns"]["max"] <= upper_ns, report
 PY

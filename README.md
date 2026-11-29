@@ -217,7 +217,7 @@ android-apk-mcp frame-timings --package com.example.app
 android-apk-mcp frame-timings --file framestats.txt
 ```
 
-The corresponding MCP tools are `get_android_frame_timings` and `summarize_android_frame_timings`. Coverage depends on which UI frames Android recorded for the app.
+The corresponding MCP tools are `get_android_frame_timings` and `summarize_android_frame_timings`. Coverage depends on which UI frames Android recorded for the app. Live capture checks observed timestamps against device uptime and reports impossible rows separately. Saved reports without a capture clock mark the time base as unverified.
 
 For MCP, place the inputs in the local inbox and call `correlate_native_backtrace` or `summarize_performance_trace`. Both tools read local files.
 
