@@ -85,6 +85,30 @@ class PortableClassesTests(unittest.TestCase):
         self.assertIn("&lt;tag&gt;", index)
         self.assertNotIn("<tag>", index)
 
+    def test_class_count_omission_identifies_descriptor_and_origin(self):
+        row = {
+            "split": "feature",
+            "member": "classes.dex",
+            "kind": "class",
+            "identifier": "Ldemo/Missing;",
+        }
+        with (
+            patch("android_apk_mcp.portable_classes.iter_project_items", return_value=[row]),
+            patch("android_apk_mcp.portable_classes.MAX_CLASS_FILES", 0),
+        ):
+            report = write_classes(self.root, self.inventory, self.deadline)
+        self.assertEqual(report["omitted_class_listings"], 1)
+        omission = json.loads((self.root / "classes-omissions.ndjson").read_text())
+        self.assertEqual(
+            omission,
+            {
+                "descriptor": "Ldemo/Missing;",
+                "split": "feature",
+                "member": "classes.dex",
+                "reason": "class_count_limit",
+            },
+        )
+
     def test_individual_ir_fallback_exception_and_unavailable_body_remain_visible(self):
         origin = {"split": None, "member": "classes.dex"}
         owner = "Ltest/Main;"

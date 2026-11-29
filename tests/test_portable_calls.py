@@ -53,3 +53,13 @@ class PortableCallsTests(unittest.TestCase):
         self.assertEqual(counts["omitted_sites"], 3)
         self.assertEqual(counts["indexed_sites"], 0)
         self.assertEqual((self.root / "calls.ndjson").read_bytes(), b"")
+
+    def test_large_profile_uses_full_ir_count_and_cleans_disk_index(self):
+        with patch("android_apk_mcp.project_decompile.MAX_IR_INSTRUCTIONS", 1):
+            standard = write_calls(self.root, self.inventory, time.monotonic() + 20)
+            self.assertEqual(standard["omitted_sites"], 2)
+            (self.root / "calls.ndjson").unlink()
+            large = write_calls(self.root, self.inventory, time.monotonic() + 20, profile="large")
+        self.assertEqual(large["indexed_sites"], 3)
+        self.assertEqual(large["omitted_sites"], 0)
+        self.assertEqual(list(self.root.glob(".calls-*")), [])

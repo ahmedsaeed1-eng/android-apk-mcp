@@ -118,6 +118,8 @@ MAX_EXCEPTION_RECORDS = 8192
 MAX_EXCEPTION_TYPE_BYTES = 1024**2
 MAX_CALL_TARGETS = 4096
 MAX_CALL_TARGET_BYTES = 2 * 1024**2
+LARGE_CALL_TARGETS = 65_536  # Standard invoke instructions carry a 16-bit method index.
+LARGE_CALL_TARGET_BYTES = 64 * 1024**2
 
 
 class DexError(ValueError):
@@ -125,12 +127,15 @@ class DexError(ValueError):
 
 
 class _Dex:
-    def __init__(self, data: bytes):
+    def __init__(self, data: bytes, *, large_references: bool = False):
         self.data = data
         self.exception_records_left = MAX_EXCEPTION_RECORDS
         self.exception_type_bytes_left = MAX_EXCEPTION_TYPE_BYTES
         self.call_targets: dict[int, tuple[dict, int]] = {}
-        self.call_target_bytes_left = MAX_CALL_TARGET_BYTES
+        self.max_call_targets = LARGE_CALL_TARGETS if large_references else MAX_CALL_TARGETS
+        self.call_target_bytes_left = (
+            LARGE_CALL_TARGET_BYTES if large_references else MAX_CALL_TARGET_BYTES
+        )
         size, header, endian = self.unpack("III", 32)
         if size != len(data) or header != 112 or endian != 0x12345678:
             raise DexError("Invalid standard DEX header size, file size or byte order.")
@@ -247,7 +252,7 @@ class _Dex:
     def method_reference(self, index: int) -> dict:
         """Resolve the declared method ID; dynamic dispatch can select another implementation."""
         if index not in self.call_targets:
-            if len(self.call_targets) >= MAX_CALL_TARGETS or not self.call_target_bytes_left:
+            if len(self.call_targets) >= self.max_call_targets or not self.call_target_bytes_left:
                 return {"index": index, "reason": "call_target_limit"}
             reference = {"index": index}
             byte_count = 0
@@ -352,7 +357,12 @@ def _payload(units: tuple[int, ...], offset: int) -> int:
 
 
 def _branches(
-    record: dict, units: tuple[int, ...], offset: int, opcode: int, cases_left: int
+    record: dict,
+    units: tuple[int, ...],
+    offset: int,
+    opcode: int,
+    cases_left: int,
+    switch_limit: int = MAX_SWITCH_CASES,
 ) -> None:
     if opcode == 0x28:
         record["target"] = offset + _signed(units[offset] >> 8, 8)
@@ -371,7 +381,7 @@ def _branches(
             count = units[target + 1]
             record["switch_case_count"] = count
             record["switch_cases"] = []
-            for index in range(min(count, MAX_SWITCH_CASES, cases_left)):
+            for index in range(min(count, switch_limit, cases_left)):
                 if opcode == 0x2B:
                     key = _signed(_long(units, target + 2), 32) + index
                     relative = _long(units, target + 4 + index * 2)
@@ -450,7 +460,15 @@ def _exception_table(
     }
 
 
-def _code(dex: _Dex, offset: int, version: str, limit: int, cases_left: int) -> dict:
+def _code(
+    dex: _Dex,
+    offset: int,
+    version: str,
+    limit: int,
+    cases_left: int,
+    *,
+    switch_limit: int = MAX_SWITCH_CASES,
+) -> dict:
     if not offset:
         return {"status": "no_code", "instructions": []}
     if offset % 4:
@@ -509,7 +527,7 @@ def _code(dex: _Dex, offset: int, version: str, limit: int, cases_left: int) -> 
             if opcode == 0 and word:
                 record["payload"] = True
             else:
-                _branches(record, units, position, opcode, cases_left)
+                _branches(record, units, position, opcode, cases_left, switch_limit)
                 if 0x6E <= opcode <= 0x72 or 0x74 <= opcode <= 0x78:
                     reference = dex.method_reference(raw[1])
                     record["method_reference"] = reference

@@ -6,7 +6,7 @@ from android_apk_mcp.dex_structure import structure_method
 from android_apk_mcp.primitive_source import primitive_sources
 
 
-def branch_body():
+def branch_body(*, increments=0):
     def op(offset, name, units, **extra):
         return dict(
             offset=offset,
@@ -24,6 +24,13 @@ def branch_body():
         op(4, "const/4", [0xF012]),
         op(5, "return", [0x000F]),
     ]
+    if increments:
+        prefix = [op(i * 2, "add-int/lit8", [0x01D8, 0x0101]) for i in range(increments)]
+        for row in instructions:
+            row["offset"] += 2 * increments
+            if "target" in row:
+                row["target"] += 2 * increments
+        instructions = prefix + instructions
     return lift_method({"status": "complete", "instructions": instructions})
 
 
@@ -55,3 +62,19 @@ class PrimitiveSourceTests(unittest.TestCase):
                 {**method, "identifier": "Ldemo/Test;->sign(I)Z"}, flow, ssa, "Recovered"
             )
         )
+
+    def test_large_profile_emits_typed_control_flow_over_800_lines(self):
+        ir = branch_body(increments=850)
+        method = {
+            "ir": ir,
+            "identifier": "Ldemo/Test;->offsetSign(I)I",
+            "access_flags": 8,
+            "ins": 1,
+            "registers": 2,
+        }
+        flow, ssa = structure_method(ir), analyze_ssa(ir)
+        self.assertIsNone(primitive_sources(method, flow, ssa, "Recovered"))
+        java, kotlin = primitive_sources(method, flow, ssa, "Recovered", profile="large")
+        for text in (java, kotlin):
+            self.assertEqual(text.count("v1 = v1 + 1"), 850)
+            self.assertIn("return v0", text)

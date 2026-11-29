@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import tempfile
+import time
+from contextlib import closing
 from html import escape
+from itertools import islice
 from pathlib import Path
 from urllib.parse import quote
 
 from .portable_browser import _page, _relative
-from .project_decompile import MAX_IR_INSTRUCTIONS, _deadline, iter_project_items
+from .portable_limits import view_factor
+from .project_decompile import _deadline, iter_project_items, project_limits
 
 # A call-site record repeats its method and target descriptors. Long descriptors
 # must not multiply the IR budget into an unbounded cross-reference index.
@@ -16,21 +22,16 @@ MAX_CALL_BYTES = 32 * 1024**2
 PAGE_SITES = 200
 
 
-def _render_pages(root: Path, rows: list[dict], deadline: float) -> list[str]:
-    rows.sort(
-        key=lambda r: (
-            r["declared_target"] is None,
-            r["declared_target"] or "",
-            r["caller"],
-            r["split"] or "",
-            r["member"],
-            r["offset"],
-        )
+def _render_pages(root: Path, database: sqlite3.Connection, deadline: float) -> list[str]:
+    # Let SQLite spill the sort to disk. Only one HTML page is materialized in Python.
+    rows = database.execute(
+        """SELECT * FROM sites
+           ORDER BY declared_target IS NULL, declared_target, caller,
+                    coalesce(split, ''), member, offset, rowid"""
     )
     links = []
-    for first in range(0, len(rows), PAGE_SITES):
+    while page := list(islice(rows, PAGE_SITES)):
         _deadline(deadline)
-        page = rows[first : first + PAGE_SITES]
         filename = f"calls-{len(links) + 1:04d}.html"
         ranges = [
             escape((row["declared_target"] or "Unresolved")[:120]) for row in (page[0], page[-1])
@@ -55,12 +56,25 @@ def _render_pages(root: Path, rows: list[dict], deadline: float) -> list[str]:
     return links
 
 
-def write_calls(root: Path, inventory: Path, deadline: float) -> dict:
+def write_calls(root: Path, inventory: Path, deadline: float, *, profile: str = "standard") -> dict:
     """Write references in code-unit offsets; unresolved calls retain their DEX table index."""
     _deadline(deadline)
-    retained = []
-    sites = resolved = written_bytes = 0
-    with (root / "calls.ndjson").open("xb") as stream:
+    scale = view_factor(profile)
+    count_limit = project_limits(profile).ir_instructions
+    byte_limit = MAX_CALL_BYTES * scale
+    sites = resolved = retained = written_bytes = 0
+    with (
+        tempfile.TemporaryDirectory(prefix=".calls-", dir=root) as scratch,
+        closing(sqlite3.connect(Path(scratch) / "sites.sqlite")) as database,
+        (root / "calls.ndjson").open("xb") as stream,
+    ):
+        database.row_factory = sqlite3.Row
+        database.execute("PRAGMA temp_store=FILE")
+        database.execute(
+            """CREATE TABLE sites
+            (split TEXT, member TEXT, caller TEXT, ir_file TEXT, offset INTEGER,
+             method_index INTEGER, declared_target TEXT, reason TEXT)"""
+        )
         for row in iter_project_items(inventory):
             _deadline(deadline)
             if row["kind"] != "method" or not row.get("path"):
@@ -76,6 +90,8 @@ def write_calls(root: Path, inventory: Path, deadline: float) -> dict:
                     sites += 1
                     target = ref.get("declared_target")
                     resolved += target is not None
+                    if retained >= count_limit or written_bytes >= byte_limit:
+                        continue
                     site = {
                         "split": row["split"],
                         "member": row["member"],
@@ -89,20 +105,29 @@ def write_calls(root: Path, inventory: Path, deadline: float) -> dict:
                     encoded = (
                         json.dumps(site, ensure_ascii=True, separators=(",", ":")).encode() + b"\n"
                     )
-                    if (
-                        len(retained) >= MAX_IR_INSTRUCTIONS
-                        or written_bytes + len(encoded) > MAX_CALL_BYTES
-                    ):
+                    if written_bytes + len(encoded) > byte_limit:
                         continue
                     stream.write(encoded)
                     written_bytes += len(encoded)
-                    retained.append(site)
-    links = _render_pages(root, retained, deadline)
-    omitted = sites - len(retained)
+                    retained += 1
+                    database.execute(
+                        """INSERT INTO sites VALUES
+                        (:split, :member, :caller, :ir_file, :offset, :method_index,
+                         :declared_target, :reason)""",
+                        site,
+                    )
+        database.set_progress_handler(lambda: int(time.monotonic() >= deadline), 16_384)
+        try:
+            links = _render_pages(root, database, deadline)
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:
+                _deadline(deadline)
+            raise
+    omitted = sites - retained
     info = (
         '<nav><a href="index.html">Project</a></nav><h1>DEX call sites</h1>'
         f"<p>{sites} standard invoke sites observed in recovered method bodies. "
-        f"{resolved} declared targets resolved. {len(retained)} indexed; {omitted} omitted by output limits.</p>"
+        f"{resolved} declared targets resolved. {retained} indexed; {omitted} omitted by output limits.</p>"
         "<p>Offsets count 16-bit DEX code units from the start of the caller. "
         "Targets are static method-table references. Runtime dispatch, reflection, "
         "custom invokes and polymorphic invokes are outside this view.</p>"
@@ -114,6 +139,6 @@ def write_calls(root: Path, inventory: Path, deadline: float) -> dict:
     return {
         "call_sites": sites,
         "resolved_sites": resolved,
-        "indexed_sites": len(retained),
+        "indexed_sites": retained,
         "omitted_sites": omitted,
     }

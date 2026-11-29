@@ -15,7 +15,7 @@ from android_apk_mcp.dex_batch_ir import iter_dex_ir
 from android_apk_mcp.dex_reader import inspect_dex_code
 
 
-def invoking_fixture(reference_index: int = 0) -> bytes:
+def invoking_fixture(reference_index: int = 0, *, leading_nops: int = 0) -> bytes:
     """A standard DEX with a caller, a native callee, and an unrelated string literal."""
     names = [
         b"Ldemo/Fixture;",
@@ -51,7 +51,7 @@ def invoking_fixture(reference_index: int = 0) -> bytes:
     struct.pack_into("<HHIHHI", data, methods, 0, 0, 3, 0, 0, 5)
     data.extend(bytes(-len(data) % 4))
     code = len(data)
-    units = [0x1A, 4, 0x71, reference_index, 0, 0x77, reference_index, 0, 0x0E]
+    units = [0] * leading_nops + [0x1A, 4, 0x71, reference_index, 0, 0x77, reference_index, 0, 0x0E]
     data.extend(struct.pack("<4H2I", 1, 0, 0, 0, 0, len(units)))
     data.extend(struct.pack(f"<{len(units)}H", *units))
     class_data = len(data)
@@ -116,6 +116,36 @@ class DexCallTargetsTests(unittest.TestCase):
             {"index": 12, "reason": "invalid_method_reference"},
         )
         self.assertEqual(method["instructions"][-1]["mnemonic"], "return-void")
+
+    def test_large_ir_expands_both_reference_limits_and_reports_exhaustion(self):
+        data = invoking_fixture()
+        count = len("Ldemo/Fixture;->alsoReferenceOnly()V")
+
+        def references(profile):
+            rows = iter_dex_ir(
+                data,
+                max_methods=10,
+                max_instructions=32,
+                deadline=time.monotonic() + 30,
+                profile=profile,
+            )
+            run = next(row for row in rows if row["identifier"].endswith("->run()V"))
+            return [
+                i["method_reference"]
+                for i in run["ir"]["blocks"][0]["instructions"]
+                if "method_reference" in i
+            ]
+
+        with (
+            patch("android_apk_mcp.dex_reader.MAX_CALL_TARGETS", 0),
+            patch("android_apk_mcp.dex_reader.LARGE_CALL_TARGET_BYTES", count),
+        ):
+            self.assertTrue(
+                all(row.get("reason") == "call_target_limit" for row in references("standard"))
+            )
+            first, second = references("large")
+        self.assertIn("declared_target", first)
+        self.assertEqual(second["reason"], "call_target_limit")
 
     def test_repeated_targets_obey_emitted_text_budget(self):
         target_length = len("Ldemo/Fixture;->alsoReferenceOnly()V")

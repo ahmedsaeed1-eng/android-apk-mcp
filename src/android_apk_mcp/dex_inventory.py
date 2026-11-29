@@ -2,17 +2,48 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import NamedTuple
 
-from .dex_reader import MAX_DEX_BYTES, VERSIONS, DexError, _Dex
+from .dex_reader import MAX_DEX_BYTES, MAX_INSTRUCTIONS, VERSIONS, DexError, _Dex
 
 MAX_CLASSES = 65_536
 MAX_MEMBER_DEFINITIONS = 262_144
 MAX_OUTPUT_ITEMS = 10_000
 MAX_OUTPUT_BYTES = 2 * 1024**2
 SCAN_SECONDS = 3
+
+
+@dataclass(frozen=True)
+class DexScanLimits:
+    dex_bytes: int
+    output_items: int
+    identifier_bytes: int
+    scan_seconds: int
+    method_instructions: int
+
+
+def dex_scan_limits(profile: str) -> DexScanLimits:
+    if profile == "standard":
+        return DexScanLimits(
+            dex_bytes=MAX_DEX_BYTES,
+            output_items=MAX_OUTPUT_ITEMS,
+            identifier_bytes=MAX_OUTPUT_BYTES,
+            scan_seconds=SCAN_SECONDS,
+            method_instructions=MAX_INSTRUCTIONS,
+        )
+    if profile == "large":
+        return DexScanLimits(
+            dex_bytes=512 * 1024**2,
+            output_items=131_072,
+            identifier_bytes=32 * 1024**2,
+            scan_seconds=300,
+            method_instructions=32_768,
+        )
+    raise ValueError("Choose the standard or large analysis profile.")
 
 
 class _ScanLimit(DexError):
@@ -28,8 +59,8 @@ class _Definition(NamedTuple):
     code_offset: int = 0
 
 
-def _input_issue(data: bytes) -> str | None:
-    if len(data) > MAX_DEX_BYTES:
+def _input_issue(data: bytes, *, max_bytes: int | None = None) -> str | None:
+    if len(data) > (MAX_DEX_BYTES if max_bytes is None else max_bytes):
         return "dex_size_limit"
     if len(data) < 8 or data[:4] != b"dex\n" or data[7] != 0:
         return "malformed_dex"
@@ -122,10 +153,17 @@ def _identifier(dex: _Dex, definition: _Definition, class_name: str | None) -> s
     return identifier
 
 
-def inventory_dex(data: bytes, *, max_items: int) -> dict:
+def inventory_dex(
+    data: bytes, *, max_items: int, profile: str = "standard", deadline: float | None = None
+) -> dict:
     """Return bounded DEX class and member definitions plus verified structural counts."""
     if type(max_items) is not int or max_items < 0:
         raise ValueError("Use a nonnegative integer DEX inventory item limit.")
+    if deadline is not None and (
+        type(deadline) not in (int, float)
+        or (type(deadline) is float and not math.isfinite(deadline))
+    ):
+        raise ValueError("Use a finite monotonic DEX deadline.")
     items = []
     report = {
         "items": items,
@@ -134,12 +172,14 @@ def inventory_dex(data: bytes, *, max_items: int) -> dict:
         "total_fields": None,
         "complete": False,
     }
-    if reason := _input_issue(data):
+    limits = dex_scan_limits(profile)
+    if reason := _input_issue(data, max_bytes=limits.dex_bytes):
         return {**report, "reason": reason}
 
-    deadline = time.monotonic() + SCAN_SECONDS
+    local_deadline = time.monotonic() + limits.scan_seconds
+    deadline = min(deadline, local_deadline) if deadline is not None else local_deadline
     field_count = method_count = output_bytes = 0
-    limit = min(max_items, MAX_OUTPUT_ITEMS)
+    limit = min(max_items, limits.output_items)
     output_limit = None
     invalid_identifier = False
     class_name = None
@@ -168,7 +208,7 @@ def inventory_dex(data: bytes, *, max_items: int) -> dict:
                 invalid_identifier = True
                 continue
             output_bytes += len(identifier.encode("utf-8"))
-            if output_bytes > MAX_OUTPUT_BYTES:
+            if output_bytes > limits.identifier_bytes:
                 output_limit = "identifier_output_limit_reached"
                 continue
             items.append({"kind": kind, "identifier": identifier})

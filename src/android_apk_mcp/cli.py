@@ -85,6 +85,18 @@ def run(argv: list[str] | None = None) -> None:
     )
     unpack.add_argument("apk", nargs="+", type=Path, help="Base APK and optional installed splits")
     unpack.add_argument("--out", type=Path, help="Parent directory for the new project")
+    for portable_command in (unpack, decompile):
+        portable_command.add_argument(
+            "--profile",
+            choices=("standard", "large"),
+            help="Portable export limits (default: large). On decompile this enables portable mode.",
+        )
+        portable_command.add_argument(
+            "--mapping",
+            type=Path,
+            metavar="FILE",
+            help="Recover names using the R8/ProGuard mapping from this build (portable export).",
+        )
     review = commands.add_parser("review-manifest", help="Review declared Android settings")
     review.add_argument("release_id")
     review.add_argument("--limit", type=int, default=50)
@@ -161,7 +173,9 @@ def run(argv: list[str] | None = None) -> None:
             result = scan_source(args.file.expanduser())
         else:
             store = ApkLibrary(args.library)
-            if args.command == "unpack" or (args.command == "decompile" and args.portable):
+            if args.command == "unpack" or (
+                args.command == "decompile" and (args.portable or args.profile or args.mapping)
+            ):
                 from .portable_project import export_project
 
                 release_id = (
@@ -170,7 +184,13 @@ def run(argv: list[str] | None = None) -> None:
                     else args.release_id
                 )
                 out = args.out.expanduser() if args.out is not None else None
-                result = export_project(store, release_id, out=out)
+                result = export_project(
+                    store,
+                    release_id,
+                    out=out,
+                    profile=args.profile or "large",
+                    mapping_path=args.mapping.expanduser() if args.mapping else None,
+                )
             elif args.command == "decompile":
                 from .project_decompile import decompile_release
 

@@ -13,6 +13,8 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from android_apk_mcp import __version__
+
 PROJECT = Path(__file__).resolve().parents[1]
 DEMO = PROJECT / "demo" / "out"
 FIXTURES = (DEMO / "demo-v1.apk", DEMO / "demo-v2.apk")
@@ -36,7 +38,11 @@ async def connect(library: Path):
             async with ClientSession(
                 read, write, read_timeout_seconds=timedelta(seconds=10)
             ) as session:
-                await session.initialize()
+                handshake = await session.initialize()
+                if handshake.serverInfo.version != __version__:
+                    raise AssertionError(
+                        f"MCP server advertised version {handshake.serverInfo.version}"
+                    )
                 yield session
 
 
@@ -46,6 +52,28 @@ class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.isError, f"{name}: {result.content}")
         self.assertIsInstance(result.structuredContent, dict, name)
         return result.structuredContent
+
+    async def test_portable_profile_and_mapping_via_stdio(self):
+        from test_dex_call_targets import invoking_fixture
+        from test_project_decompile import write_apk
+
+        with tempfile.TemporaryDirectory() as temporary:
+            library = Path(temporary)
+            inbox = library / "inbox"
+            inbox.mkdir()
+            write_apk(inbox / "fixture.apk", [("classes.dex", invoking_fixture())])
+            (inbox / "build.map").write_text("org.original.Screen -> demo.Fixture:\n", "utf-8")
+            async with connect(library) as session:
+                release = await self.call(session, "import_release", filenames=["fixture.apk"])
+                args = {"release_id": release["id"], "profile": "standard"}
+                result = await self.call(session, "decompile", **args, mapping_filename="build.map")
+                self.assertEqual(result["profile"], "standard")
+                self.assertEqual(result["names"]["status_counts"]["mapped"], 1)
+                self.assertTrue(Path(result["entrypoint"]).is_file())
+                rejected = await session.call_tool(
+                    "decompile", {**args, "mapping_filename": "../outside.map"}
+                )
+                self.assertTrue(rejected.isError)
 
     @unittest.skipUnless(
         all(path.is_file() for path in FIXTURES),

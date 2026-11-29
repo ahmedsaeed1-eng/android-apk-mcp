@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from .portable_browser import _page, _relative
 from .portable_extract import DOS_DEVICE
+from .portable_limits import view_factor
 from .project_decompile import _deadline, iter_project_items
 
 MAX_CLASS_FILES = 10_000
@@ -148,16 +149,19 @@ def _write_index(root, entries, omitted, truncated):
         f"{omitted:,} omitted · {truncated:,} truncated by export limits.</p>"
         "<p>Each plain-text listing includes recovered register instructions and method-level recovery "
         'status. <a href="decoded/coverage.json">DEX coverage</a></p>'
-        '<p><a href="classes.ndjson" download>Class paths (NDJSON)</a></p>'
+        '<p><a href="classes.ndjson" download>Class paths (NDJSON)</a> · <a href="classes-omissions.ndjson" download>Omitted classes and reasons (NDJSON)</a></p>'
     )
     (root / "classes.html").write_text(
         _page("Class listings", header + "<ul>" + "".join(pages) + "</ul>"), encoding="utf-8"
     )
 
 
-def write_classes(root: Path, inventory: Path, deadline: float) -> dict:
+def write_classes(
+    root: Path, inventory: Path, deadline: float, *, profile: str = "standard"
+) -> dict:
     """Write bounded listings for indexed classes in a fresh, private portable project."""
     _deadline(deadline)
+    scale = view_factor(profile)
     (root / "classes").mkdir()
     splits = {}
     entries = []
@@ -165,7 +169,10 @@ def write_classes(root: Path, inventory: Path, deadline: float) -> dict:
     rows = (
         row for row in iter_project_items(inventory) if row["kind"] in {"class", "method", "field"}
     )
-    with (root / "classes.ndjson").open("x", encoding="utf-8") as mapping:
+    with (
+        (root / "classes.ndjson").open("x", encoding="utf-8") as mapping,
+        (root / "classes-omissions.ndjson").open("x", encoding="utf-8") as omissions,
+    ):
         for (split, member, owner), definitions in groupby(rows, key=_definition_key):
             _deadline(deadline)
             if split not in splits:
@@ -178,8 +185,17 @@ def write_classes(root: Path, inventory: Path, deadline: float) -> dict:
                 f"class {owner}\nsplit {split or 'base'}\ndex {member}\n"
                 "Offsets are in 16-bit DEX code units.\n\n"
             ).encode("utf-8")
-            limit = min(MAX_CLASS_BYTES, MAX_LISTING_BYTES - total)
-            if len(entries) >= MAX_CLASS_FILES or len(header) + len(TRUNCATED) > limit:
+            limit = min(MAX_CLASS_BYTES * scale, MAX_LISTING_BYTES * scale - total)
+            if len(entries) >= MAX_CLASS_FILES * scale or len(header) + len(TRUNCATED) > limit:
+                reason = (
+                    "class_count_limit"
+                    if len(entries) >= MAX_CLASS_FILES * scale
+                    else "class_byte_budget"
+                )
+                omissions.write(
+                    json.dumps(dict(split=split, member=member, descriptor=owner, reason=reason))
+                    + "\n"
+                )
                 omitted += 1
                 continue
             relative = _class_path(splits[split], member, owner, len(entries) + 1)

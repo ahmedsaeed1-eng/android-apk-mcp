@@ -150,8 +150,37 @@ class _Section:
         self.characters = 0
 
 
+def _named_items(root: Path, inventory: Path):
+    names = root / "names.ndjson"
+    items = iter_project_items(inventory)
+    if not names.exists():
+        yield from ((row, None) for row in items)
+        return
+    # names.ndjson is a prefix of DEX definitions in the same order as the index.
+    with _relative(root, "names.ndjson").open(encoding="utf-8") as stream:
+        matches = map(json.loads, stream)
+        current = next(matches, None)
+        for row in items:
+            match = None
+            if current is not None and row["kind"] in {"class", "field", "method"}:
+                if any(
+                    row[key] != current[key] for key in ("split", "member", "kind", "identifier")
+                ):
+                    raise ValueError("Name mapping index differs from the DEX project inventory.")
+                match, current = current, next(matches, None)
+            yield row, match
+        if current is not None:
+            raise ValueError("Name mapping index has extra DEX definitions.")
+
+
 def write_browser(
-    root: Path, package: str, extraction: dict, inventory: Path, deadline: float
+    root: Path,
+    package: str,
+    extraction: dict,
+    inventory: Path,
+    deadline: float,
+    *,
+    profile: str = "standard",
 ) -> None:
     """Write entirely local links and escaped views into a fresh staged export."""
     root = root.resolve()
@@ -164,9 +193,9 @@ def write_browser(
     with (inventory / "coverage.json").open(encoding="utf-8") as stream:
         coverage = json.load(stream)
     originals = {(r["split"], r["member"]): r for r in extraction["files"]}
-    search = SearchIndex()
+    search = SearchIndex(profile=profile)
     preview_left = PREVIEW_BUDGET
-    for row in iter_project_items(inventory):
+    for row, match in _named_items(root, inventory):
         _deadline(deadline)
         kind = row["kind"]
         if kind in {"class", "method", "field"}:
@@ -189,6 +218,19 @@ def write_browser(
             f"<b><code>{escape(name)}</code></b>"
             f"<small>{escape(origin)} · {escape(kind)} · {escape(state)}{detail}</small>"
         )
+        search_name = name
+        if match and match["status"] == "mapped":
+            original_name = match["original_identifier"]
+            content += f"<p>Supplied map: <code>{escape(original_name)}</code></p>"
+            artifacts = [
+                _link(root, _relative(root, path), label)
+                for label, path in match["artifacts"].items()
+                if label != "Method IR"
+            ]
+            if artifacts:
+                content += "<p>" + " · ".join(artifacts) + "</p>"
+            if original_name != name:
+                search_name = f"{original_name} · {name}"
         if section is sections[0]:
             original = originals.pop((row["split"], member))
             raw = _relative(root, original["path"])
@@ -215,7 +257,7 @@ def write_browser(
                 root, _relative(inventory, row["metadata_path"]), "Metadata", download=True
             )
         location = section.add(name, content)
-        search.add(name, kind, origin, location)
+        search.add(search_name, kind, origin, location)
 
     if originals:
         raise ValueError("The portable inventory does not account for all copied files.")
@@ -231,6 +273,11 @@ def write_browser(
         f'<a href="{quote(inventory.name)}/index.json">Decoded index</a></nav>',
     ]
     for filename, label in (
+        ("audit.html", "Review manifest security settings"),
+        ("names.html", "Browse supplied name mapping"),
+        ("debug-names.html", "Browse DEX debug names"),
+        ("packaged-sources.html", "Browse packaged source files"),
+        ("symbols.html", "Browse native symbols"),
         ("sources.html", "Browse reconstructed source"),
         ("smali.html", "Browse Smali listings"),
         ("classes.html", "Browse DEX class listings"),

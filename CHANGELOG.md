@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+- Expand built-in Smali recovery to switch and array-data payloads, filled arrays, annotations and static initializers. Track R8 debug positions that cannot be represented by a Smali directive at the original address.
+- Default portable projects to a large analysis profile with up to two million IR instruction records. Stream large DEX inputs to disk, map them read-only and sort call sites using SQLite.
+- Match R8/ProGuard names to indexed definitions. Include the mapping digest, match outcomes, original and obfuscated names in offline search, and links to reconstructed method artifacts.
+- Expose packaged source text and retained DEX debug parameter and local names with their provenance.
+- Add an offline ELF symbol and dependency browser, and a manifest security configuration review in HTML and SARIF.
+- Include the package version in the MCP handshake, portable project summary and SARIF producer metadata.
+
 ## 0.5.0
 
 - Add a portable, offline APK project export with verified raw files per split, a browser for built-in decoding results, and declared DEX call-site references.

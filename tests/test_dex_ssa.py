@@ -70,6 +70,14 @@ class DexSsaTests(unittest.TestCase):
         self.assertEqual(s["blocks"][0]["instructions"][0]["uses"], ["pL0000.v0", "in.v1"])
         self.assertEqual(next(d["type"] for d in s["definitions"] if d["id"] == "d0.v0"), "int")
 
+    def test_large_profile_recovers_a_method_above_4096_instructions(self):
+        rows = [ins(i, [0], "nop") for i in range(4096)] + [ins(4096, [0x0E], "return-void")]
+        ir = ir_for(rows)
+        self.assertEqual(analyze_ssa(ir)["limitations"], ["ssa_register_or_instruction_limit"])
+        result = analyze_ssa(ir, profile="large")
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(len(result["blocks"][0]["instructions"]), len(rows))
+
     def test_register_words_and_uncertain_paths(self):
         wide = register_effects(ins(0, [0x00A3, 0x0301], "shl-long"))
         self.assertEqual(wide["reads"], [1, 2, 3])

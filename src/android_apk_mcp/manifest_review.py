@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
+
 
 def _boolean(settings: dict, key: str, default: bool | None) -> dict:
     if key not in settings["declared_attributes"]:
@@ -27,19 +29,30 @@ def review_manifests(manifests: list[dict], limit: int = 50, offset: int = 0) ->
     if not 1 <= limit <= 100 or not 0 <= offset <= 100_000:
         raise ValueError("Use a limit of 1–100 and an offset of 0–100000.")
     base = next(manifest for manifest in manifests if manifest["split"] is None)
-    target = base["target_sdk"]
-    if target is None:
-        target = base["min_sdk"] if base["min_sdk"] is not None else 1
-    app = base["application"]
     findings = []
     total = 0
 
-    def add_finding(finding: dict) -> None:
+    def collect(finding: dict) -> None:
         nonlocal total
         if offset <= total < offset + limit:
             findings.append(finding)
         total += 1
 
+    summary = scan_manifest_review(base, manifests, collect)
+    return {**summary, "total": total, "findings": findings}
+
+
+def scan_manifest_review(
+    base: dict,
+    manifests: Iterable[dict],
+    add_finding: Callable[[dict], None],
+    check: Callable[[], None] | None = None,
+) -> dict:
+    """Stream each finding once while retaining the base manifest's release policy."""
+    target = base["target_sdk"]
+    if target is None:
+        target = base["min_sdk"] if base["min_sdk"] is not None else 1
+    app = base["application"]
     app_policy = None
     if app is not None:
         cleartext_default = target < 28 if isinstance(target, int) else None
@@ -72,12 +85,16 @@ def review_manifests(manifests: list[dict], limit: int = 50, offset: int = 0) ->
                 }
             )
 
+    parts_reviewed = 0
     checked = 0
     exported = 0
     app_guard = _guard(app, "permission", "none") if app else "unresolved"
     for manifest in manifests:
+        parts_reviewed += 1
         split = manifest["split"]
         for component in manifest["components"]:
+            if check is not None:
+                check()
             checked += 1
             kind = component["type"]
             has_filter = component["intent_filter_count"] > 0
@@ -120,9 +137,7 @@ def review_manifests(manifests: list[dict], limit: int = 50, offset: int = 0) ->
         "package": base["package"],
         "target_sdk": target,
         "application": app_policy,
-        "parts_reviewed": len(manifests),
+        "parts_reviewed": parts_reviewed,
         "components_reviewed": checked,
         "exported_components": exported,
-        "total": total,
-        "findings": findings,
     }

@@ -33,6 +33,9 @@ project can be moved as a unit.
 | DEX reconstruction | `dex_reader.py` decodes supported instruction formats. `dex_ir.py` groups instructions into basic blocks and represents register effects and branch targets. `dex_batch_ir.py` shares DEX tables across a bounded set of method definitions. |
 | Method recovery | `dex_structure.py` recognizes bounded control-flow shapes. `dex_ssa.py` tracks register definitions, uses and joins across supported normal-flow paths. `portable_sources.py` emits structured pseudocode, register listings and restricted standalone Java/Kotlin method equivalents using the integer and receiver-independent primitive backends. DEX exception tables identify protected ranges and catch targets independently of normal edges. |
 | Built-in Smali | `portable_smali.py` emits class files it can represent and records per-class omissions and per-DEX coverage. Optional Apktool output is produced through a separate analysis job. |
+| Original names and source text | `mapping_native.py` and `portable_names.py` match DEX signatures to a supplied R8/ProGuard mapping. `portable_debug_names.py` decodes packaged parameter names and scoped locals. `portable_source_evidence.py` links to the exact bytes of source files included in the APK. |
+| Native library symbols | `portable_symbols.py` reads symbol and dependency evidence from the extracted ELF libraries, retaining ABI, APK member and split. |
+| Manifest security audit | `portable_audit.py` publishes local HTML and SARIF with the declarations supporting each review finding. |
 | Browsable code | Recovered method bodies feed split- and DEX-specific class listings and the declared-call index. Each standard invoke retains its original method-table index and code-unit offset. Manifest declarations can point to candidate class listings. |
 | Asset and resource navigation | The portable resource view groups configuration-specific definitions. The Flutter view correlates packaged asset manifests with supplied files, including their split and path. |
 | Offline browser | `portable_browser.py` renders local pages and links. The optional search page uses a bounded local name index. Static navigation and the raw file tree remain usable when scripting is disabled. |
@@ -57,12 +60,13 @@ dispatch, reflection and native execution can select code beyond those reference
 limits, and `integrity.json` hashes artifacts for reuse checks. The portable exporter
 uses a freshly built inventory and returns a new directory for each request.
 
-The default project builder caps the selected artifact data at 384 MiB, with an
-8,192-file artifact budget and a five-minute deadline. Bounds for the original raw
-files, XML, DEX input bytes, method and instruction counts, resource definitions,
-search indexes and generated reports apply at their respective stages. See the
-constants in the associated reader or writer for exact bounds. A per-stage budget
-does not set a process-wide memory quota.
+Portable exports default to the large profile, which permits up to 2 GiB of decoded
+artifacts, 100,000 files and two million IR instruction records in 30 minutes.
+The standard profile retains the cached inventory's 384 MiB, 8,192-file and
+five-minute budgets. Larger DEX inputs are mapped from disk. The call-site writer
+sorts its index using a temporary SQLite database. Archives, resource tables,
+derived views and search each have their own bounds. The search page reports how
+many items its local index includes and omits.
 
 ## Verification
 
@@ -81,8 +85,12 @@ an external engine. Assembly and compilation were separate verification steps.
 | Fixture | Recovery and independent checks |
 | --- | --- |
 | Java demo v2 | Four of four classes emitted as Smali. Reassembly and canonical disassembly of every emitted class matched the original, including debug information. The source browser retained all 12 method bodies. |
-| Flutter ARM64 demo | 588 Android DEX class listings, 138 classes emitted as Smali, and 2,238 recovered method bodies. All 138 emitted classes passed the same canonical reassembly check. Of the recovered bodies, 1,464 were structured and 774 kept their register listing. |
+| Flutter ARM64 demo | All 588 Android DEX classes reassembled, including 2,421 method definitions and 2,238 bodies. The source view structured 1,464 bodies and retained register listings for the other 774. All method texts and 54 annotations matched. With debug output disabled, 586 canonical class listings were identical to the original disassembly. For the other two the assembler normalized five explicit trailing static defaults. An independent Baksmali → Smali → Baksmali round trip produced the same result for all 588 classes. |
+| Flutter DEX line positions | Reassembly preserved all 56,909 line entries located at instruction boundaries or the method end. The report marks 442 classes with additional positions inside instructions or beyond method ends. The extracted DEX retains the original debug streams. |
 | Typed subset in Flutter's Android DEX | 44 method wrappers emitted in each language. All 44 Java files compiled together; all 44 Kotlin files compiled in a separate output directory. The source index maps each wrapper to its DEX method. |
+| Large-method-count comparison | On the same generated APK with 100 methods of 1,024 instructions, standard wrote 80,000 IR records and completed 78 methods. Large wrote all 102,400 records and completed all 100. A 129 MiB uncompressed asset matched its SHA-256 in the raw tree of both runs and in the large profile's decoded copy. |
+| R8 mapping | A Java fixture compiled with R8 8.13.25 and mapping format 2.2 matched all six surviving definitions, including overloaded methods and an array signature. |
+| Native symbols in the Flutter ARM64 demo | Across two shared libraries, all 529 named function/data records matched GNU readelf by table, entry index and name. All eight dynamic dependency entries matched in order. |
 
 Canonical Smali comparison checks the emitted class definitions and instructions.
 Compiling the typed wrappers checks syntax and types. Execution tests separately cover

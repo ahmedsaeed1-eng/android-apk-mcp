@@ -4,6 +4,7 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
+from . import __version__
 from .adb_import import list_devices
 from .apk_library import ApkLibrary
 from .release_analysis import ReleaseAnalysis, analysis_engines
@@ -26,6 +27,8 @@ def create_server(root: Path) -> FastMCP:
             "Static analysis jobs persist in the library. Poll get_analysis after starting one."
         ),
     )
+    # FastMCP 1.x otherwise advertises the SDK version in the initialize response.
+    server._mcp_server.version = __version__
     read = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
     idempotent = ToolAnnotations(
@@ -109,12 +112,24 @@ def create_server(root: Path) -> FastMCP:
         return analyses.start(release_id=release_id, include_smali=include_smali, background=True)
 
     @server.tool(annotations=write)
-    def decompile(release_id: str, portable: bool = False) -> dict[str, Any]:
-        """Export browsable DEX and resources with portable=true, or build a cached inventory."""
-        if portable:
+    def decompile(
+        release_id: str,
+        portable: bool = False,
+        profile: Literal["standard", "large"] | None = None,
+        mapping_filename: str | None = None,
+    ) -> dict[str, Any]:
+        """Export a portable project with an optional R8 mapping from the inbox, or a cached inventory."""
+        if portable or profile is not None or mapping_filename is not None:
             from .portable_project import export_project
 
-            return export_project(library, release_id)
+            return export_project(
+                library,
+                release_id,
+                profile=profile or "large",
+                mapping_path=(
+                    library.inbox_path(mapping_filename) if mapping_filename is not None else None
+                ),
+            )
 
         from .project_decompile import decompile_release
 

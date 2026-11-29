@@ -7,22 +7,38 @@ import time
 import uuid
 from pathlib import Path
 
+from . import __version__
 from .apk_library import ApkLibrary
+from .portable_audit import write_audit
 from .portable_browser import write_browser
 from .portable_calls import write_calls
 from .portable_classes import write_classes
+from .portable_debug_names import write_debug_names
 from .portable_entrypoints import write_entrypoints
 from .portable_extract import extract_members
 from .portable_flutter import write_flutter
+from .portable_names import write_names
 from .portable_resources import write_resources
 from .portable_smali import write_smali
+from .portable_source_evidence import write_source_evidence
 from .portable_sources import write_sources
-from .project_decompile import TIME_LIMIT, _deadline, _linked, build_inventory
+from .portable_symbols import write_symbols
+from .project_decompile import _deadline, _linked, build_inventory, project_limits
 from .resource_analysis import _publish_directory
 
 
-def export_project(library: ApkLibrary, release_id: str, *, out: Path | None = None) -> dict:
+def export_project(
+    library: ApkLibrary,
+    release_id: str,
+    *,
+    out: Path | None = None,
+    profile: str = "large",
+    mapping_path: Path | None = None,
+) -> dict:
     """Publish a fresh, independently movable snapshot using only the built-in readers."""
+    limits = project_limits(profile)
+    if mapping_path is not None and not mapping_path.is_file():
+        raise ValueError("The selected R8/ProGuard mapping file does not exist.")
     release = library._load(release_id)
     if release["id"] != release_id:
         raise ValueError("Release ID does not match its archive record.")
@@ -33,14 +49,16 @@ def export_project(library: ApkLibrary, release_id: str, *, out: Path | None = N
         raise ValueError("Choose a local output directory without links.")
     parent.mkdir(parents=True, exist_ok=True)
     target = parent / f"{release_id[:12]}-{uuid.uuid4().hex[:12]}"
-    deadline = time.monotonic() + TIME_LIMIT
+    deadline = time.monotonic() + limits.seconds
     with tempfile.TemporaryDirectory(prefix=".unpack-", dir=parent) as temporary:
         root = Path(temporary) / "project"
         root.mkdir()
         extraction = extract_members(library, release, root, deadline)
         inventory = root / "decoded"
         inventory.mkdir()
-        coverage = build_inventory(library, release, inventory, deadline, include_values=True)
+        coverage = build_inventory(
+            library, release, inventory, deadline, include_values=True, profile=profile
+        )
         with (root / "members.json").open("x", encoding="utf-8") as stream:
             json.dump(
                 {
@@ -57,16 +75,24 @@ def export_project(library: ApkLibrary, release_id: str, *, out: Path | None = N
                 ensure_ascii=True,
                 separators=(",", ":"),
             )
-        calls = write_calls(root, inventory, deadline)
+        calls = write_calls(root, inventory, deadline, profile=profile)
         views = {
-            "smali": write_smali(root, extraction, deadline),
-            "sources": write_sources(root, inventory, deadline),
-            "classes": write_classes(root, inventory, deadline),
+            "smali": write_smali(root, extraction, deadline, profile=profile),
+            "sources": write_sources(root, inventory, deadline, profile=profile),
+            "classes": write_classes(root, inventory, deadline, profile=profile),
             "components": write_entrypoints(root, release, deadline),
+            "source_evidence": write_source_evidence(root, extraction, deadline),
+            "debug_names": write_debug_names(root, extraction, deadline, profile=profile),
+            "symbols": write_symbols(root, extraction, deadline, profile=profile),
+            "audit": write_audit(root, extraction, deadline, profile=profile),
             "resources": write_resources(root, inventory, extraction, deadline),
             "flutter": write_flutter(root, extraction, deadline),
         }
+        if mapping_path is not None:
+            views["names"] = write_names(root, inventory, mapping_path, deadline, profile=profile)
         summary = {
+            "tool_version": __version__,
+            "profile": profile,
             "release_id": release_id,
             "package": release["package"],
             "member_count": extraction["member_count"],
@@ -77,7 +103,7 @@ def export_project(library: ApkLibrary, release_id: str, *, out: Path | None = N
             "coverage": "decoded/coverage.json",
         }
         (root / "project.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-        write_browser(root, release["package"], extraction, inventory, deadline)
+        write_browser(root, release["package"], extraction, inventory, deadline, profile=profile)
         _deadline(deadline)
         _publish_directory(root, target)
     return {**summary, "directory": str(target), "entrypoint": str(target / "index.html")}

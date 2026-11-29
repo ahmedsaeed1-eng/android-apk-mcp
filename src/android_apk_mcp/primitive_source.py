@@ -6,15 +6,23 @@ import re
 
 from .dex_structure import ASSIGN, BINARY, INT_OPCODES
 from .kotlin_source import _expression
+from .portable_limits import view_factor
 
 _SIMPLE = {0, 1, 2, 3, 0x0E, 0x0F, *range(0x12, 0x16), *range(0x28, 0x2B), *range(0x32, 0x3E)}
 _SIGNATURE = re.compile(r"[^<(]+\(([IZ]*)\)([IZV])")
 _RETURN = re.compile(r"return (v\d+)")
 
 
-def primitive_sources(method: dict, flow: dict, ssa: dict, owner: str) -> tuple[str, str] | None:
+def primitive_sources(
+    method: dict, flow: dict, ssa: dict, owner: str, *, profile: str = "standard"
+) -> tuple[str, str] | None:
     """Use the verified structured order and accept only operations with exact int semantics."""
-    if flow["status"] != "structured" or ssa["status"] != "complete" or len(flow["lines"]) > 800:
+    max_lines = min(3200, 800 * view_factor(profile))
+    if (
+        flow["status"] != "structured"
+        or ssa["status"] != "complete"
+        or len(flow["lines"]) > max_lines
+    ):
         return None
     signature = method["identifier"].partition(";->")[2]
     match = _SIGNATURE.fullmatch(signature)

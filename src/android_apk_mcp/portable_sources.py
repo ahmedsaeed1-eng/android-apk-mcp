@@ -11,6 +11,7 @@ from .dex_ssa import analyze_ssa
 from .dex_structure import integer_body, render_integer_java, structure_method
 from .kotlin_source import render_integer_kotlin
 from .portable_browser import _page, _relative
+from .portable_limits import view_factor
 from .primitive_source import primitive_sources
 from .project_decompile import _deadline, iter_project_items
 
@@ -19,7 +20,12 @@ MAX_METHOD_BYTES = 2 * 1024**2
 PAGE_SIZE = 100
 
 
-def write_sources(root: Path, inventory: Path, deadline: float) -> dict:
+def write_sources(
+    root: Path, inventory: Path, deadline: float, *, profile: str = "standard"
+) -> dict:
+    scale = view_factor(profile)
+    total_limit = MAX_SOURCE_BYTES * scale
+    method_limit = MAX_METHOD_BYTES * scale
     counts = Counter(
         dict.fromkeys(
             (
@@ -66,23 +72,35 @@ def write_sources(root: Path, inventory: Path, deadline: float) -> dict:
         page_links.append(f'<li><a href="sources/{path}">{escape(label)}</a></li>')
         current.clear()
 
-    with (output / "index.ndjson").open("x", encoding="utf-8") as index:
+    with (
+        (output / "index.ndjson").open("x", encoding="utf-8") as index,
+        (output / "omissions.ndjson").open("x", encoding="utf-8") as omissions,
+    ):
         for row in iter_project_items(inventory):
             _deadline(deadline)
             if row["kind"] != "method":
                 continue
             counts["methods_indexed"] += 1
+            origin = {key: row[key] for key in ("identifier", "split", "member")}
             if not row.get("path"):
                 counts["methods_without_ir"] += 1
+                omissions.write(
+                    json.dumps(
+                        {**origin, "reason": row.get("reason") or row.get("status", "missing_ir")}
+                    )
+                    + "\n"
+                )
                 continue
-            if used >= MAX_SOURCE_BYTES:
+            if used >= total_limit:
                 counts["omitted_by_limit"] += 1
+                omissions.write(json.dumps({**origin, "reason": "source_byte_budget"}) + "\n")
                 continue
-            with _relative(inventory, row["path"]).open(encoding="utf-8") as stream:
+            ir_path = _relative(inventory, row["path"])
+            with ir_path.open(encoding="utf-8") as stream:
                 method = json.load(stream)
             ir = method["ir"]
             structured = structure_method(ir)
-            ssa = analyze_ssa(ir, deadline=deadline)
+            ssa = analyze_ssa(ir, deadline=deadline, profile=profile)
             number = counts["methods_indexed"]
             owner = f"Recovered{number:05d}"
             prefix = f"group-{number // PAGE_SIZE:04d}"
@@ -92,7 +110,7 @@ def write_sources(root: Path, inventory: Path, deadline: float) -> dict:
                 "split": row["split"],
                 "control_flow": structured["status"],
                 "ssa_status": ssa["status"],
-                "ir": _relative(inventory, row["path"]).relative_to(root).as_posix(),
+                "ir": ir_path.relative_to(root).as_posix(),
                 "phi_nodes": len(ssa["phis"]),
                 "diamonds": structured["diamonds"],
                 "loops": structured["loops"],
@@ -122,13 +140,18 @@ def write_sources(root: Path, inventory: Path, deadline: float) -> dict:
             sources = (
                 (render_integer_java(body, owner), render_integer_kotlin(body, owner))
                 if body is not None
-                else primitive_sources(method, structured, ssa, owner)
+                else primitive_sources(method, structured, ssa, owner, profile=profile)
+            )
+            record["typed_source_status"] = (
+                "emitted" if sources is not None else "outside_supported_subset_or_limits"
             )
             if sources is not None:
                 files["java"] = (f"{owner}.java", sources[0])
                 files["kotlin"] = (f"{owner}.kt", sources[1])
             size = sum(len(content.encode("utf-8")) for _, content in files.values())
-            if size > MAX_METHOD_BYTES or used + size > MAX_SOURCE_BYTES:
+            if size > method_limit or used + size > total_limit:
+                reason = "method_byte_limit" if size > method_limit else "source_byte_budget"
+                omissions.write(json.dumps({**origin, "reason": reason}) + "\n")
                 counts["omitted_by_limit"] += 1
                 continue
             links = []
@@ -178,7 +201,7 @@ def write_sources(root: Path, inventory: Path, deadline: float) -> dict:
         "restricted receiver-independent primitive subset and use the generated entry point invoke.</p>"
         f"<p>{counts['methods_without_ir']} indexed methods without recovered bodies · "
         f"{counts['omitted_by_limit']} methods omitted by the source output budget.</p>"
-        '<p><a href="sources/index.ndjson" download>Method artifacts (NDJSON)</a></p>'
+        '<p><a href="sources/index.ndjson" download>Method artifacts (NDJSON)</a> · <a href="sources/omissions.ndjson" download>Unavailable methods and reasons (NDJSON)</a></p>'
     )
     (root / "sources.html").write_text(
         _page(title, intro + "<ol>" + "".join(page_links) + "</ol>"), encoding="utf-8"

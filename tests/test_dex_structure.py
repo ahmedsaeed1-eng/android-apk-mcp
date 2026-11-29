@@ -8,6 +8,7 @@ import time
 import unittest
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 from test_dex_call_targets import invoking_fixture
 from test_project_decompile import write_apk
@@ -133,6 +134,34 @@ class DexStructureTests(unittest.TestCase):
                 self.assertTrue((out / record[kind]).is_file())
             ssa = json.loads((out / record["ssa"]).read_text())
             self.assertTrue(any(d["type"] == "int" for d in ssa["definitions"]))
+
+    def test_source_limits_and_native_methods_record_individual_omissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            lib = ApkLibrary(root / "library")
+            release = lib._load(
+                lib.import_release(
+                    [write_apk(root / "base.apk", [("classes.dex", integer_fixture())])]
+                )["id"]
+            )
+            deadline = time.monotonic() + 30
+            for profile in ("standard", "large"):
+                with self.subTest(profile=profile):
+                    out = root / profile
+                    decoded = out / "decoded"
+                    decoded.mkdir(parents=True)
+                    build_inventory(lib, release, decoded, deadline, profile=profile)
+                    with patch("android_apk_mcp.portable_sources.MAX_METHOD_BYTES", 512):
+                        report = write_sources(out, decoded, deadline, profile=profile)
+                    missing = [
+                        json.loads(line)
+                        for line in (out / "sources/omissions.ndjson").read_text().splitlines()
+                    ]
+                    reasons = {row["reason"] for row in missing}
+                    self.assertTrue(all(row["member"] == "classes.dex" for row in missing))
+                    self.assertIn("native_method", reasons)
+                    self.assertEqual("method_byte_limit" in reasons, profile == "standard")
+                    self.assertEqual(report["java_methods"], int(profile == "large"))
 
     def test_generated_integer_method_compiles_and_executes(self):
         methods = iter_dex_ir(

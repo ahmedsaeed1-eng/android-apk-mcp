@@ -127,3 +127,14 @@ class PortableSearchTests(unittest.TestCase):
             view = _ir_view(path)
         self.assertIn("try [0000, 0002)", view)
         self.assertLess(view.index("catch Ldemo/E;"), view.index("catch all"))
+
+    def test_large_profile_search_scales_byte_and_row_budgets(self):
+        with (
+            patch("android_apk_mcp.portable_search.MAX_SEARCH_BYTES", 50),
+            patch("android_apk_mcp.portable_search.MAX_SEARCH_ROWS", 1),
+        ):
+            index = SearchIndex(profile="large")
+        for article in range(9):
+            index.add("first" * 10 if article == 0 else "x", "class", "demo", (1, 1, article))
+        self.assertEqual(index.omitted, 1)
+        self.assertEqual(len(json.loads(SearchDocument(index.body()).data)), 8)

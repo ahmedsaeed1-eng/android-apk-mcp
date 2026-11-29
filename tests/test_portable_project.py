@@ -10,6 +10,7 @@ from unittest.mock import patch
 from test_dex_call_targets import invoking_fixture
 from test_project_decompile import write_apk
 
+from android_apk_mcp import __version__
 from android_apk_mcp.apk_library import ApkLibrary
 from android_apk_mcp.portable_project import export_project
 
@@ -32,10 +33,26 @@ class PortableProjectTests(unittest.TestCase):
             command = [*cli, "unpack", str(feature), str(base), "--out", str(root / "exports")]
             result = json.loads(subprocess.check_output(command))
             self.assertEqual((result["member_count"], result["resolved_sites"]), (5, 2))
-            self.assertTrue(Path(result["entrypoint"]).is_file())
+            self.assertEqual(result["profile"], "large")
+            self.assertEqual(result["tool_version"], __version__)
+            self.assertNotIn("names", result)
+            mapping = root / "mapping.txt"
+            mapping.write_text("org.original.Screen -> demo.Fixture:\n", encoding="utf-8")
             repeat = json.loads(
-                subprocess.check_output([*cli, "decompile", result["release_id"], "--portable"])
+                subprocess.check_output(
+                    [
+                        *cli,
+                        "decompile",
+                        result["release_id"],
+                        "--profile",
+                        "standard",
+                        "--mapping",
+                        str(mapping),
+                    ]
+                )
             )
+            self.assertEqual(repeat["profile"], "standard")
+            self.assertEqual(repeat["names"]["status_counts"]["mapped"], 1)
             self.assertNotEqual(result["directory"], repeat["directory"])
             moved = Path(shutil.move(result["directory"], root / "copy"))
             shutil.rmtree(root / "library")
@@ -48,7 +65,13 @@ class PortableProjectTests(unittest.TestCase):
                 if row["member"] == "assets/data"
             }
             self.assertEqual(data, {None: b"base", "fr": b"feature"})
-            self.assertTrue((moved / "calls.html").is_file())
+            for page in ("calls", "audit", "symbols", "debug-names", "packaged-sources"):
+                with self.subTest(page=page):
+                    self.assertTrue((moved / f"{page}.html").is_file())
+                    self.assertIn(f'href="{page}.html"', (moved / "index.html").read_text("utf-8"))
+            audit = json.loads((moved / "audit.sarif").read_text("utf-8"))
+            self.assertEqual(audit["version"], "2.1.0")
+            self.assertEqual(audit["runs"][0]["tool"]["driver"]["semanticVersion"], __version__)
             self.assertEqual(result["method_status_counts"], {"ir_only": 1, "no_body": 1})
 
     @unittest.skipUnless(

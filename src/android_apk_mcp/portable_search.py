@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+from .portable_limits import view_factor
+
 MAX_SEARCH_BYTES = 16 * 1024**2
 MAX_SEARCH_ROWS = 100_000
 
@@ -58,13 +60,16 @@ search();
 
 
 class SearchIndex:
-    def __init__(self):
+    def __init__(self, *, profile: str = "standard"):
+        scale = view_factor(profile)
+        self.max_rows = MAX_SEARCH_ROWS * scale
+        self.max_bytes = MAX_SEARCH_BYTES * scale
         self.records: list[str] = []
         self.bytes = 2  # JSON array brackets
         self.omitted = 0
 
     def add(self, name: str, kind: str, origin: str, location: tuple[int, int, int]) -> None:
-        if len(self.records) >= MAX_SEARCH_ROWS:
+        if len(self.records) >= self.max_rows:
             self.omitted += 1
             return
         record = json.dumps(
@@ -73,7 +78,7 @@ class SearchIndex:
         # ASCII JSON escapes keep markup and character references out of the HTML parser.
         record = record.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
         size = len(record) + bool(self.records)
-        if self.bytes + size > MAX_SEARCH_BYTES:
+        if self.bytes + size > self.max_bytes:
             self.omitted += 1
             return
         self.records.append(record)

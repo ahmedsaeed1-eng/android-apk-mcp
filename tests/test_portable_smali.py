@@ -24,11 +24,11 @@ class PortableSmaliTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.deadline = time.monotonic() + 20
 
-    def export(self, data):
+    def export(self, data, profile="standard"):
         p = self.root / "classes.dex"
         p.write_bytes(data)
         files = [{"member": p.name, "path": p.name, "split": None, "bytes": len(data)}]
-        return write_smali(self.root, {"files": files}, self.deadline)
+        return write_smali(self.root, {"files": files}, self.deadline, profile=profile)
 
     def test_emits_standalone_class_and_method_bodies(self):
         result = self.export(invoking_fixture())
@@ -46,12 +46,12 @@ class PortableSmaliTests(unittest.TestCase):
         row = json.loads((self.root / "smali.ndjson").read_text(encoding="utf-8"))
         self.assertEqual(row["decoded_methods"], 2)
 
-    def test_unsupported_class_has_reason_and_no_smali_file(self):
+    def test_truncated_annotation_directory_has_reason_and_no_smali_file(self):
         buf = bytearray(invoking_fixture())
         cls = struct.unpack_from("<I", buf, 100)[0]
         struct.pack_into("<I", buf, cls + 20, len(buf) - 4)
         report = self.export(bytes(buf))
-        self.assertEqual(report["smali_skip_reasons"], {"annotations_or_encoded_static_values": 1})
+        self.assertEqual(report["smali_skip_reasons"], {"DEX structure is outside the file.": 1})
         self.assertEqual(list(self.root.rglob("*.smali")), [])
 
     def test_output_limit_never_publishes_part_of_a_class(self):
@@ -59,6 +59,27 @@ class PortableSmaliTests(unittest.TestCase):
             report = self.export(invoking_fixture())
         self.assertEqual(report["smali_skipped_classes"], 1)
         self.assertEqual(list(self.root.rglob("*.smali")), [])
+
+    def test_large_profile_recovers_real_dex_method_above_standard_instruction_limit(self):
+        data = invoking_fixture(leading_nops=5000)
+        result = self.export(data, profile="large")
+        self.assertEqual(result["smali_generated_classes"], 1)
+        listing = next(self.root.rglob("*.smali")).read_text()
+        self.assertEqual(listing.count("    nop\n"), 5000)
+        self.assertIn("return-void\n.end method", listing)
+
+    def test_large_profile_writes_class_above_standard_output_budget(self):
+        with patch("android_apk_mcp.portable_smali.MAX_CLASS_BYTES", 85):
+            result = self.export(invoking_fixture(), profile="large")
+        self.assertEqual(result["smali_generated_classes"], 1)
+        self.assertTrue(next(self.root.rglob("*.smali")).stat().st_size > 85)
+
+    def test_class_limit_reports_unexamined_classes(self):
+        with patch("android_apk_mcp.portable_smali.MAX_CLASSES", 0):
+            report = self.export(invoking_fixture())
+        self.assertEqual(report["smali_unexamined_classes"], 1)
+        self.assertEqual(report["smali_unread_dex"], 0)
+        self.assertEqual(report["smali_dex"][0]["declared_classes"], 1)
 
     def test_shared_catches_and_exclusive_end_at_code_end(self):
         dex = _Dex(invoking_fixture())

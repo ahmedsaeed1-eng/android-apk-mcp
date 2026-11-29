@@ -7,16 +7,15 @@ import time
 from collections.abc import Iterator
 
 from .dex_inventory import (
-    MAX_OUTPUT_ITEMS,
-    SCAN_SECONDS,
     _classes,
     _definitions,
     _identifier,
     _input_issue,
     _ScanLimit,
+    dex_scan_limits,
 )
 from .dex_ir import lift_method
-from .dex_reader import MAX_INSTRUCTIONS, MAX_REPORTED_SWITCH_CASES, DexError, _code, _Dex
+from .dex_reader import MAX_REPORTED_SWITCH_CASES, DexError, _code, _Dex
 
 ACC_NATIVE = 0x0100
 ACC_ABSTRACT = 0x0400
@@ -34,7 +33,12 @@ def _notice(status: str, reason: str) -> dict:
 
 
 def iter_dex_ir(
-    data: bytes, *, max_methods: int, max_instructions: int, deadline: float
+    data: bytes,
+    *,
+    max_methods: int,
+    max_instructions: int,
+    deadline: float,
+    profile: str = "standard",
 ) -> Iterator[dict]:
     """Yield bounded method IR in definition order, with an optional file-level notice.
 
@@ -50,24 +54,25 @@ def iter_dex_ir(
         type(deadline) is float and not math.isfinite(deadline)
     ):
         raise ValueError("Use a finite monotonic DEX deadline.")
+    limits = dex_scan_limits(profile)
     current = time.monotonic()
     if current >= deadline:
         yield _notice("skipped", "definition_scan_time_limit")
         return
-    deadline = min(deadline, current + SCAN_SECONDS)
-    if reason := _input_issue(data):
+    deadline = min(deadline, current + limits.scan_seconds)
+    if reason := _input_issue(data, max_bytes=limits.dex_bytes):
         status = "unsupported" if reason.startswith("unsupported_") else "failed"
         yield _notice(status, reason)
         return
 
     pending_switches = MAX_REPORTED_SWITCH_CASES
-    method_limit = min(max_methods, MAX_OUTPUT_ITEMS)
+    method_limit = min(max_methods, limits.output_items)
     methods_seen = 0
     owner = None
     invalid_identifiers = False
     version = data[4:7].decode("ascii")
     try:
-        dex = _Dex(data)
+        dex = _Dex(data, large_references=profile == "large")
         dex.tables["fields"] = dex.table(80, 8)
         classes = _classes(dex, deadline)
         for definition in _definitions(dex, classes, deadline):
@@ -121,7 +126,7 @@ def iter_dex_ir(
                     dex,
                     definition.code_offset,
                     version,
-                    min(max_instructions, MAX_INSTRUCTIONS),
+                    min(max_instructions, limits.method_instructions),
                     pending_switches,
                 )
             except DexError as error:

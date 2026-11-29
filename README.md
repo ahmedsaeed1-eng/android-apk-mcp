@@ -26,8 +26,7 @@
 [![Ruff](https://img.shields.io/badge/Lint-Ruff-62479A?style=flat-square&logo=ruff&logoColor=white)](.github/workflows/ci.yml)
 [![Black](https://img.shields.io/badge/Format-Black-343A46?style=flat-square)](.github/workflows/ci.yml)
 
-Android APK MCP is a local reverse-engineering tool for Android apps. Give it a base APK and its installed splits to produce a self-contained project you can open on your computer, browse offline and copy. Explore DEX code by class, find the methods that refer to a declared target, inspect Android resources, and follow a launcher activity to its class listing. A CLI and a local MCP server expose the same readers.
-.
+Android APK MCP is a local reverse-engineering tool for Android apps. Give it a base APK and its installed splits to produce a self-contained project you can open on your computer, browse offline and copy. Explore DEX code by class, find the methods that refer to a declared target, inspect Android resources, and follow a launcher activity to its class listing. The project also includes native library symbols and a manifest security review. A CLI and a local MCP server expose the same readers.
 
 ## Install
 
@@ -69,13 +68,17 @@ The portable exporter reads DEX and resources directly with the built-in Python 
 android-apk-mcp unpack app.apk --out projects
 # For a split installation:
 android-apk-mcp unpack base.apk split_config.arm64_v8a.apk --out projects
+# Resolve retained class, field and method definitions with the map from this build:
+android-apk-mcp unpack base.apk split_config.arm64_v8a.apk --mapping mapping.txt --out projects
 # Or export a release already in the library:
 android-apk-mcp decompile RELEASE_ID --portable --out projects
 ```
 
 Open the returned `entrypoint` (`index.html`) directly on the same computer. To share
 or transfer the project, copy the entire generated directory. An MCP client can call `decompile` with
-`{"release_id":"…","portable":true}`. Each export creates a fresh directory.
+`{"release_id":"…","portable":true}`. To supply a mapping over MCP, put the build's
+mapping file in the library inbox and pass `"mapping_filename":"mapping.txt"`.
+Each export creates a fresh directory.
 
 | Inside the project | Contents |
 | --- | --- |
@@ -87,6 +90,11 @@ or transfer the project, copy the entire generated directory. An MCP client can 
 | `classes.html`, `classes.ndjson` | Browse and copy readable per-class DEX listings with fields, signatures and recovered method bodies |
 | `sources.html`, `sources/index.ndjson` | Inspect structured pseudocode or a register listing, register SSA data and eligible standalone Java/Kotlin method reconstructions |
 | `smali.html`, `smali-coverage.json` | Open built-in Smali output for supported classes and read the reasons for skipped classes |
+| `names.html`, `names.ndjson` | With a supplied mapping, find the DEX and original names side by side, inspect ambiguous matches and open method artifacts |
+| `debug-names.html` | Inspect parameter names and local register lifetimes preserved in DEX debug streams |
+| `packaged-sources.html` | Browse source text included in the APK and retrieve its exact packaged bytes |
+| `symbols.html` | Browse symbols available in native ELF libraries by ABI and split, including JNI exports and declared library dependencies |
+| `audit.html`, `audit.sarif` | Review Android manifest security settings, their evidence and remediation guidance offline or in a SARIF viewer |
 | `entrypoints.html` | Navigate manifest components and launcher aliases to matching class listings, with split provenance |
 | `search.html` | Search locally by member name, class or method identifier, manifest declaration or resource name |
 | `resources.html` | Inspect decoded Android resource values by ID, name and configuration |
@@ -102,6 +110,14 @@ the packaged assets and native binaries. The built-in DEX reader reconstructs An
 bytecode. AOT binaries contain compiled Dart, and the portable export preserves them
 for separate analysis.
 
+An APK can contain actual source files, compiled code, or both. The packaged-source
+view links to exact bytes and hashes. Reconstructed Java/Kotlin describes supported
+DEX method bodies. A compiler can discard comments, rewrite control flow, and merge
+or remove methods. R8 can also rename surviving definitions. Supply the mapping from
+the same build to recover those names. The mapping report records its SHA-256 and
+shows which DEX signatures match. It cannot verify that the supplied mapping came
+from this build. DEX debug names, when present, are available without a mapping.
+
 Open `sources.html` for method-level results. The built-in control-flow pass recognizes
 straight-line code, supported one- and two-arm branches and simple loops. Other shapes retain
 a labeled register listing. Register SSA describes definitions and joins on supported
@@ -113,8 +129,11 @@ methods. Supported cases include integer arithmetic, proven conditional branches
 simple loops. An instance method qualifies when its body does not depend on the receiver.
 The signature and operations must fit the supported integer, boolean or void cases.
 Each wrapper uses `invoke`; the source index maps it to its original DEX method and split.
-Other recovered methods remain available as pseudocode or register listings. The native Smali writer records which classes it can represent and
-why it skipped others. Raw DEX files remain available for every supplied split.
+Other recovered methods remain available as pseudocode or register listings. The
+built-in Smali writer handles packed and sparse switches, inline array data, typed
+array construction, annotations and encoded static values. Each class record shows
+whether it was emitted and flags debug-line positions that Smali directives cannot
+express at their original offsets. Raw DEX files remain available for every supplied split.
 
 ## Analyze an APK or a device
 
@@ -249,10 +268,24 @@ edited, use a different output directory.
 `coverage.json` reports known DEX definition totals, counts of inputs with unknown
 totals, method outcomes, resource table outcomes, and outstanding stages. The portable export uses this inventory to build its browsable class, call-site and resource views. The separate `analyze` workflow provides additional engine output.
 
-The project builder limits each copied member to 128 MiB, with a 384 MiB or 8,192-file
-artifact budget, a 128 MiB index budget, and a five-minute run deadline. XML and DEX
-readers apply tighter operation-specific limits. Project-wide IR budgets cover
-4,096 method attempts and 80,000 instruction records. The resource table index
+`unpack` and portable exports use the `large` profile by default. Pass
+`--profile standard` for a smaller run. A cached inventory built with plain
+`decompile RELEASE_ID` uses the standard limits. The following bounds apply to the
+decoded inventory. Extraction of original member bytes has a separate release budget.
+
+| Decoded inventory limit | Standard | Large |
+| --- | ---: | ---: |
+| Bytes per copied member | 128 MiB | 512 MiB |
+| Combined artifact size | 384 MiB | 2 GiB |
+| Artifact files | 8,192 | 100,000 |
+| Index size | 128 MiB | 512 MiB |
+| Method attempts per project | 4,096 | 65,536 |
+| IR instruction records per project | 80,000 | 2,000,000 |
+| Instructions per method | 4,096 | 32,768 |
+| Project deadline | 5 minutes | 30 minutes |
+
+`decoded/coverage.json` records the active profile, its limits and actual IR
+instruction count. The call-site index uses an on-disk sort. The resource table index
 accepts up to 25,000 definitions across the release, with 64 MiB per parsed table
 and 192 MiB of parsed resource tables. Entries beyond a stage or artifact limit
 receive an explicit reason. A fatal input or project-wide limit aborts publication.

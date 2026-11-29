@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from collections import deque
 
+from .portable_limits import view_factor
+
 MAX_BLOCKS = 512
 MAX_REGS = 1024
 MAX_INSTRUCTIONS = 4096
@@ -107,26 +109,27 @@ def register_effects(row: dict) -> dict | None:
     }
 
 
-def analyze_ssa(ir: dict, *, deadline: float | None = None) -> dict:
+def analyze_ssa(ir: dict, *, deadline: float | None = None, profile: str = "standard") -> dict:
     """Assign SSA values to register words, with pruned phi nodes and conservative types."""
     empty = {"status": "partial", "definitions": [], "phis": [], "blocks": []}
     work = 0
+    scale = view_factor(profile)
 
     def spend(n: int = 1) -> None:
         nonlocal work
         work += n
-        if work > MAX_WORK or (deadline is not None and time.monotonic() >= deadline):
+        if work > MAX_WORK * scale or (deadline is not None and time.monotonic() >= deadline):
             raise ValueError("ssa_work_limit")
 
     try:
-        return _construct(ir, spend)
+        return _construct(ir, spend, scale)
     except ValueError as error:
         return {**empty, "limitations": [str(error)]}
 
 
-def _construct(ir: dict, spend) -> dict:
+def _construct(ir: dict, spend, scale: int) -> dict:
     blocks = ir["blocks"]
-    if not blocks or len(blocks) > MAX_BLOCKS:
+    if not blocks or len(blocks) > MAX_BLOCKS * scale:
         raise ValueError("ssa_block_limit" if blocks else "no_decoded_body")
     entry = blocks[0]["label"]
     by_label = {b["label"]: b for b in blocks}
@@ -160,7 +163,7 @@ def _construct(ir: dict, spend) -> dict:
         registers.update(defined)
         registers.update(used)
         last[b], live[b] = defined, used
-    if len(registers) > MAX_REGS or ninsns > MAX_INSTRUCTIONS:
+    if len(registers) > MAX_REGS * scale or ninsns > MAX_INSTRUCTIONS * scale:
         raise ValueError("ssa_register_or_instruction_limit")
 
     # Propagate live-in words backwards. Only a register used across a join needs a phi.
@@ -222,7 +225,7 @@ def _construct(ir: dict, spend) -> dict:
             for v in sorted(live[b]):
                 key = incoming(b, v)
                 arguments += len(pred[b])
-                if arguments > MAX_PHI_ARGS:
+                if arguments > MAX_PHI_ARGS * scale:
                     raise ValueError("ssa_phi_limit")
                 def_row(key, v, "phi", b, None, None)
                 operands = {}

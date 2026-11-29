@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import mmap
 import os
 import re
 import stat
@@ -11,12 +12,13 @@ import unicodedata
 import zlib
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 from .android_manifest import MAX_MANIFEST_BYTES, decode_resource_xml, inspect_manifest
 from .apk_library import BUFFER, MAX_APK, MAX_ENTRIES, RELEASE_ID, ApkLibrary, _check_zip_stream
-from .dex_reader import MAX_DEX_BYTES
+from .dex_inventory import DexScanLimits, dex_scan_limits
 from .native_analysis import MAX_ARTIFACT_BYTES, ElfError, _read_elf
 from .release_analysis import DEX, NATIVE
 from .resource_analysis import _publish_directory
@@ -39,6 +41,56 @@ TIME_LIMIT = 300
 
 LINK_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 INVALID_MEMBER = re.compile(r"[\\:\x00-\x1f\x7f]")
+
+
+@dataclass(frozen=True)
+class ProjectLimits:
+    name: str
+    seconds: int
+    files: int
+    artifact_bytes: int
+    member_bytes: int
+    index_bytes: int
+    dex_items: int
+    dex_parse_bytes: int
+    ir_methods: int
+    ir_instructions: int
+    dex: DexScanLimits
+
+
+def project_limits(profile: str) -> ProjectLimits:
+    dex = dex_scan_limits(profile)
+    if profile == "standard":
+        return ProjectLimits(
+            name=profile,
+            seconds=TIME_LIMIT,
+            files=MAX_FILES,
+            artifact_bytes=MAX_BYTES,
+            member_bytes=MAX_MEMBER_BYTES,
+            index_bytes=MAX_INDEX_BYTES,
+            dex_items=MAX_DEX_ITEMS,
+            dex_parse_bytes=MAX_DEX_PARSE_BYTES,
+            ir_methods=MAX_IR_METHODS,
+            ir_instructions=MAX_IR_INSTRUCTIONS,
+            dex=dex,
+        )
+    return ProjectLimits(
+        name=profile,
+        seconds=1800,
+        files=100_000,
+        artifact_bytes=2 * 1024**3,
+        member_bytes=512 * 1024**2,
+        index_bytes=512 * 1024**2,
+        dex_items=200_000,
+        dex_parse_bytes=2 * 1024**3,
+        ir_methods=65_536,
+        ir_instructions=2_000_000,
+        dex=dex,
+    )
+
+
+class _IndexLimit(ValueError):
+    """The complete project index cannot fit; publishing a partial index is invalid."""
 
 
 def _json(data) -> bytes:
@@ -146,11 +198,18 @@ def _members(archive: ZipFile, expected: dict, at: float) -> list:
 
 class _Project:
     def __init__(
-        self, root: Path, release_id: str, deadline: float, *, include_values: bool = False
+        self,
+        root: Path,
+        release_id: str,
+        deadline: float,
+        *,
+        include_values: bool = False,
+        profile: str = "standard",
     ):
         self.root = root
         self.deadline = deadline
         self.include_values = include_values
+        self.limits = project_limits(profile)
         self.artifacts = {}
         self.index = (root / "index.json").open("xb")
         self.index.write(_json({"release_id": release_id, "schema": SCHEMA})[:-1] + b',"items":[')
@@ -182,8 +241,8 @@ class _Project:
                 **row,
             }
         )
-        if self.index.tell() + len(encoded) + 4 > MAX_INDEX_BYTES:
-            raise ValueError("Project index exceeds its size limit. No result was published.")
+        if self.index.tell() + len(encoded) + 4 > self.limits.index_bytes:
+            raise _IndexLimit("Project index exceeds its size limit. No result was published.")
         if self.counts:
             self.index.write(b",\n")
         self.index.write(encoded)
@@ -203,7 +262,10 @@ class _Project:
                     self.dex_known_totals[kind] += total
 
     def reserve(self, path: str, size: int) -> Path | None:
-        if len(self.artifacts) >= MAX_FILES or self.artifact_bytes + size > MAX_BYTES:
+        if (
+            len(self.artifacts) >= self.limits.files
+            or self.artifact_bytes + size > self.limits.artifact_bytes
+        ):
             return None
         target = self.root / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -352,14 +414,18 @@ def _method_artifacts(
     from .dex_batch_ir import iter_dex_ir
 
     method_count = sum(item["kind"] == "method" for item in definitions)
-    remaining = min(MAX_IR_METHODS - project.ir_methods, method_count)
-    instructions = MAX_IR_INSTRUCTIONS - project.ir_instructions
+    remaining = min(project.limits.ir_methods - project.ir_methods, method_count)
+    instructions = project.limits.ir_instructions - project.ir_instructions
     if remaining <= 0 or instructions <= 0:
         return {}, "project_ir_budget"
     results = {}
     reason = "code_definition_unavailable"
     for item in iter_dex_ir(
-        payload, max_methods=remaining, max_instructions=instructions, deadline=project.deadline
+        payload,
+        max_methods=remaining,
+        max_instructions=instructions,
+        deadline=project.deadline,
+        profile=project.limits.name,
     ):
         _deadline(project.deadline)
         identifier = item["identifier"]
@@ -388,21 +454,51 @@ def _method_artifacts(
     return results, reason
 
 
+DEX_IN_MEMORY_BYTES = 16 * 1024**2
+
+
+@contextmanager
+def _dex_payload(project: _Project, archive: ZipFile, member):
+    if member.file_size <= DEX_IN_MEMORY_BYTES:
+        yield _read_member(archive, member, project.deadline)
+        return
+    # Keep only one streamed, private copy of a large DEX. Both passes then use
+    # the same read-only mapping without allocating the whole file on the heap.
+    with tempfile.TemporaryFile(dir=project.root) as local:
+        with archive.open(member) as source:
+            while block := source.read(BUFFER):
+                _deadline(project.deadline)
+                if local.tell() + len(block) > member.file_size:
+                    raise BadZipFile("Member exceeds its declared size.")
+                local.write(block)
+        if local.tell() != member.file_size:
+            raise BadZipFile("Member length differs from its declared size.")
+        local.flush()
+        with mmap.mmap(local.fileno(), 0, access=mmap.ACCESS_READ) as mapping:
+            yield mapping
+
+
 def _dex(project: _Project, archive: ZipFile, member, row: dict, group: str, number: int) -> dict:
     from .dex_inventory import inventory_dex
 
+    limits = project.limits
     if (
-        member.file_size > MAX_DEX_BYTES
-        or project.dex_bytes + member.file_size > MAX_DEX_PARSE_BYTES
-        or project.indexed_dex >= MAX_DEX_ITEMS
+        member.file_size > limits.dex.dex_bytes
+        or project.dex_bytes + member.file_size > limits.dex_parse_bytes
+        or project.indexed_dex >= limits.dex_items
     ):
         return {"status": "skipped_by_limit", "reason": "dex_inventory_budget"}
-    payload = _read_member(archive, member, project.deadline)
-    project.dex_bytes += len(payload)
-    digest = hashlib.sha256(payload).hexdigest()
-    inventory = inventory_dex(payload, max_items=min(10_000, MAX_DEX_ITEMS - project.indexed_dex))
-    definitions = inventory["items"]
-    outcomes, missing_reason = _method_artifacts(project, payload, definitions, group, number)
+    with _dex_payload(project, archive, member) as payload:
+        project.dex_bytes += len(payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        inventory = inventory_dex(
+            payload,
+            max_items=limits.dex_items - project.indexed_dex,
+            profile=limits.name,
+            deadline=project.deadline,
+        )
+        definitions = inventory["items"]
+        outcomes, missing_reason = _method_artifacts(project, payload, definitions, group, number)
     for entry in definitions:
         outcome = {"engine": "builtin-dex", "status": "inventory_only"}
         if entry["kind"] == "method":
@@ -508,7 +604,7 @@ def _materialize(project: _Project, archive: ZipFile, member, row: dict, group: 
         return _xml(project, archive, member, row, group, number)
     if kind == "dex":
         return _dex(project, archive, member, row, group, number)
-    if member.file_size > MAX_MEMBER_BYTES:
+    if member.file_size > project.limits.member_bytes:
         return {"status": "skipped_by_limit", "reason": "member_size_limit"}
     if kind == "native":
         abi = name.split("/")[1]
@@ -559,6 +655,8 @@ def _build(project: _Project, library: ApkLibrary, release: dict) -> dict:
                     outcome = _materialize(project, archive, member, row, group, number)
                 except (BadZipFile, EOFError, RuntimeError, zlib.error):
                     outcome = {"status": "failed", "reason": "unreadable_member"}
+                except _IndexLimit:
+                    raise
                 except ValueError:
                     _deadline(project.deadline)
                     if row["kind"] not in {"manifest", "resource", "dex"}:
@@ -590,6 +688,8 @@ def _build(project: _Project, library: ApkLibrary, release: dict) -> dict:
         },
         "resource_table_status_counts": dict(project.resource_table_statuses),
         "ir_instruction_records": project.ir_instructions,
+        "analysis_profile": project.limits.name,
+        "analysis_limits": asdict(project.limits),
         "pending_stages": [
             "java",
             "smali",
@@ -606,8 +706,16 @@ def iter_project_items(inventory: Path):
     # _Project.row writes one compact JSON record per line, with the envelope
     # on the first and last lines. Retain at most one record from this index.
     path = inventory / "index.json"
-    if path.stat().st_size > MAX_INDEX_BYTES:
-        raise ValueError("Project index exceeds its size limit.")
+    size = path.stat().st_size
+    if size > MAX_INDEX_BYTES:
+        coverage = inventory / "coverage.json"
+        if (
+            size > project_limits("large").index_bytes
+            or not coverage.is_file()
+            or coverage.stat().st_size > MAX_COVERAGE_BYTES
+            or json.loads(coverage.read_bytes()).get("analysis_profile") != "large"
+        ):
+            raise ValueError("Project index exceeds its size limit.")
     with path.open(encoding="utf-8") as reader:
         for number, line in enumerate(reader):
             line = line.rstrip("\n")
@@ -627,7 +735,7 @@ def _integrity(root: Path, release_id: str, project: _Project, coverage: dict) -
     (root / "coverage.json").write_bytes(_json(coverage) + b"\n")
     for name in ("coverage.json", "index.json"):
         with (root / name).open("rb") as stream:
-            digest = _sha256(stream, project.deadline, MAX_INDEX_BYTES)
+            digest = _sha256(stream, project.deadline, project.limits.index_bytes)
         project.artifacts[name] = {"bytes": (root / name).stat().st_size, "sha256": digest}
     (root / "integrity.json").write_bytes(
         _json({"schema": SCHEMA, "release_id": release_id, "files": project.artifacts}) + b"\n"
@@ -733,9 +841,12 @@ def build_inventory(
     deadline: float,
     *,
     include_values: bool = False,
+    profile: str = "standard",
 ) -> dict:
     """Write the built-in analysis to a fresh private staging directory."""
-    project = _Project(staged, release["id"], deadline, include_values=include_values)
+    project = _Project(
+        staged, release["id"], deadline, include_values=include_values, profile=profile
+    )
     with project.index:
         coverage = _build(project, library, release)
     _integrity(staged, release["id"], project, coverage)
