@@ -86,3 +86,13 @@ class NativeDemangleTests(unittest.TestCase):
                 ],
                 "absent",
             )
+
+    def test_malformed_utf8_symbol_preserves_exact_original_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = b"_Z1f\xffx"
+            lib = _item(root, "libraw.so", arm64_elf().replace(b"sample", raw), "arm64-v8a")
+            write_symbols(root, {"files": [lib]}, time.monotonic() + 5)
+            record = json.loads((root / "symbols.ndjson").read_text())
+            self.assertEqual(bytes.fromhex(record["name_bytes_hex"]), raw)
+            self.assertNotIn("demangled_name", record)

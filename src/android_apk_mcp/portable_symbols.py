@@ -90,12 +90,6 @@ def _table_rows(path, detail, deadline, remaining, factor):
                         name = _string(names, name_index)
                         if not name:
                             continue
-                        raw_name = {}
-                        if "\ufffd" in name:
-                            end = names.index(b"\0", name_index)
-                            original = names[name_index:end]
-                            if original != name.encode("utf-8"):
-                                raw_name["name_bytes_hex"] = original.hex()
                         section = None
                         if shndx in (0xFFF1, 0xFFF2):
                             section = "ABS" if shndx == 0xFFF1 else "COMMON"
@@ -111,9 +105,8 @@ def _table_rows(path, detail, deadline, remaining, factor):
                             and binding in (1, 2, 10)
                             and visibility in (0, 3)
                         )
-                        yield {
+                        row = {
                             "name": name,
-                            **raw_name,
                             "kind": kind,
                             "table": table["name"] or fallback,
                             "table_type": fallback,
@@ -133,6 +126,12 @@ def _table_rows(path, detail, deadline, remaining, factor):
                                 name.startswith("Java_") or name in ("JNI_OnLoad", "JNI_OnUnload")
                             ),
                         }
+                        if "\ufffd" in name:
+                            end = names.index(b"\0", name_index)
+                            original = names[name_index:end]
+                            if original != name.encode("utf-8"):
+                                row["name_bytes_hex"] = original.hex()
+                        yield row
                     cursor += chunk
 
 
