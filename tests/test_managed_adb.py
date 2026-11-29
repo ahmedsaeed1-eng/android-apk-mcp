@@ -79,7 +79,7 @@ class ManagedAdbTests(unittest.TestCase):
         executable.write_bytes(b"existing SDK")
         executable.chmod(0o700)
         with patch.dict(os.environ, {"ANDROID_HOME": str(executable.parents[1])}):
-            self.assertEqual(managed_adb.ensure_adb(self.cache), executable)
+            self.assertTrue(managed_adb.ensure_adb(self.cache).samefile(executable))
         self.assertFalse(self.cache.exists())
 
     def test_usb_automatic_install_opt_out(self):
