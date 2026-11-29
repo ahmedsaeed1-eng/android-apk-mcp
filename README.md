@@ -27,8 +27,7 @@
 [![Black](https://img.shields.io/badge/Format-Black-343A46?style=flat-square)](.github/workflows/ci.yml)
 
 Android APK MCP is a local reverse-engineering tool for Android apps. Give it a base APK and its installed splits to produce a self-contained project you can open on your computer, browse offline and copy. Explore DEX code by class, find the methods that refer to a declared target, inspect Android resources, and follow a launcher activity to its class listing. A CLI and a local MCP server expose the same readers.
-
-Use this tool only for apps you own or have explicit permission to analyze.
+.
 
 ## Install
 
